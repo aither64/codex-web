@@ -55,6 +55,23 @@ class MemoryStorage {
   assert.equal(transcriptEntryPresentation({communication: {kind: "team", from: "lead"}}).label, "Team · lead");
   assert.equal(transcriptEntryPresentation({communication: {kind: "team", to: "member"}}).label, "Team → member");
   assert.equal(transcriptEntryPresentation({communication: {kind: "team", from: {name: "bad"}}}).label, "Team");
+  for (const kind of ["userMessage", "agentMessage", "futureKind", "error"]) {
+    const entry = {kind, text: "Canonical input", activity: {status: "passed"}};
+    assert.equal(transcriptEntryPresentation(entry).kind, kind === "error" ? "error" : "event");
+    for (const [filter, visible] of Object.entries({all: true, activity: true, messages: false, team: false})) {
+      assert.equal(transcriptEntryVisible(entry, filter), visible || kind === "error");
+    }
+    const team = {...entry, communication: {kind: "team", from: "lead", to: "member"}};
+    assert.equal(transcriptEntryPresentation(team).kind, kind === "error" ? "error" : "team");
+    assert.equal(transcriptEntryVisible(team, "team"), true);
+    assert.equal(transcriptEntryVisible(team, "activity"), kind === "error");
+    assert.equal(entry.kind, kind);
+    assert.equal(transcriptEntryCopyText(entry), kind === "userMessage" ? "Canonical input" : transcriptEntryCopyText({...entry, activity: undefined}));
+  }
+  for (const activity of [undefined, null, false, "activity", [], 1]) {
+    assert.equal(transcriptEntryPresentation({kind: "userMessage", activity}).kind, "user");
+    assert.equal(createTranscriptActivity({kind: "userMessage", activity}), null);
+  }
   for (const error of [undefined, new TypeError("Failed to fetch"), new DOMException("Aborted", "AbortError"),
     ...[502, 503, 504].map(status => Object.freeze({status, code: "transport", message: `Request failed (${status})`})),
     {notSent: "true"}]) {
@@ -619,6 +636,21 @@ class MemoryStorage {
     createTextNode: text => Object.assign(new FakeElement("#text"), {textContent: text}),
     createElementNS: (_namespace, name) => new FakeElement(name),
   };
+  for (const displayText of [undefined, "", "Readable <result>", null, 7]) {
+    const entry = {kind: "userMessage", summary: "Reported result", text: "Canonical input", displayText,
+      details: "Complete original <evidence>", activity: {status: "passed"}};
+    const body = createTranscriptActivity(entry), descendants = body.descendants();
+    const shown = typeof displayText === "string" ? displayText : entry.text;
+    assert.equal(descendants.some(element => element.textContent === "Canonical input"), shown === entry.text);
+    if (shown) assert(descendants.some(element => element.textContent === shown));
+    assert(descendants.some(element => element.textContent === "Complete original <evidence>"));
+    assert(descendants.some(element => element.textContent === "Passed"));
+    assert.equal(transcriptEntryCopyText(entry), "Canonical input");
+    assert.equal(entry.text, "Canonical input");
+    assert.equal(entry.kind, "userMessage");
+  }
+  assert(createTranscriptActivity({kind: "userMessage", activity: {status: "incomplete"}})
+    .descendants().some(element => element.textContent === "Incomplete"));
   const typedSearch = createTranscriptActivity({
     kind: "webSearch", summary: "Web search", details: "fallback raw details",
     activity: {queries: ["literal <search>"], links: [

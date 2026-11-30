@@ -87,6 +87,9 @@ export function transcriptEntryPresentation(entry) {
     const label = from && to ? `${from} → ${to}` : from ? `Team · ${from}` : to ? `Team → ${to}` : "Team";
     return {kind: "team", label, team: true};
   }
+  if (entry?.activity && typeof entry.activity === "object" && !Array.isArray(entry.activity)) {
+    return {kind: "event", label: "Activity", team: false};
+  }
   if (entry?.kind === "userMessage") return {kind: "user", label: "You", team: false};
   if (["agentMessage", "reasoning", "plan"].includes(entry?.kind)) {
     return {kind: "agent", label: entry.kind === "reasoning" ? "Reasoning" : entry.kind === "plan" ? "Plan" : "Codex", team: false};
@@ -124,6 +127,7 @@ export function createTranscriptActivity(entry) {
     inProgress: "In progress", completed: "Completed", failed: "Failed", pendingInit: "Starting",
     running: "Running", interrupted: "Interrupted", shutdown: "Stopped", notFound: "Not found",
     started: "Started", interacted: "Updated", errored: "Failed",
+    passed: "Passed", incomplete: "Incomplete",
   };
   const statusText = (status) => statusLabels[status] || status;
   const body = createElement("div", {class: "codex-typed-activity"});
@@ -132,7 +136,8 @@ export function createTranscriptActivity(entry) {
   for (const query of Array.isArray(activity.queries) ? activity.queries : []) {
     if (typeof query === "string") body.append(createElement("p", {class: "codex-activity-query"}, query));
   }
-  if (entry.text) body.append(createElement("p", {}, entry.text));
+  const text = typeof entry.displayText === "string" ? entry.displayText : entry.text;
+  if (text) body.append(createElement("p", {}, text));
   const links = createElement("ul", {class: "codex-activity-links"});
   for (const link of Array.isArray(activity.links) ? activity.links : []) {
     if (typeof link?.url !== "string") continue;

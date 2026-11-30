@@ -465,9 +465,9 @@ Labels include available sender and recipient text and must be inserted as text.
 
 `transcriptEntryVisible(entry, filter = "all")` supports `all`, `messages`,
 `team` and `activity`. Messages includes user, agent, reasoning and plan entries
-without team metadata; Team includes coordination; Activity includes other
-entries without team metadata. Errors appear in every view. Unknown filters
-behave as All. The mounted selector retains each view's scroll position and
+without team or typed activity metadata; Team includes coordination; Activity
+includes typed activity and other entries without team metadata. Errors appear
+in every view. Unknown filters behave as All. The mounted selector retains each view's scroll position and
 keeps entry disclosure state when switching views. Team entries have a distinct
 color and identify the sender and recipient when available.
 
@@ -490,6 +490,12 @@ for other renderers and future protocol fields. `createTranscriptActivity(entry)
 returns the shared DOM body for these entries, or `null` for a generic fallback.
 Search links allow HTTP and HTTPS without credentials. Agent identities appear
 as text; an event does not authorize access to a child conversation.
+
+Typed activity metadata places an entry in Activity views while preserving its
+original message kind. The `displayText` field controls the visible body,
+including an explicitly empty body. The canonical `text` remains available for
+copying and input receipts. Errors and communication labels keep their existing
+precedence.
 
 ### Recorded activity
 
