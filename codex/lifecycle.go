@@ -50,16 +50,17 @@ func (c *Client) lifecycleParams(ctx context.Context, method string, value any) 
 		if settings.Model != "" && stringValue(params["model"]) == "" {
 			params["model"] = settings.Model
 		}
-		if settings.ReasoningEffort != "" {
+		if settings.ReasoningEffort != "" || settings.DisableNativeAgents || settings.RuntimeInstructions != "" {
 			config := make(map[string]any)
 			if existing, ok := params["config"].(map[string]any); ok {
 				for key, value := range existing {
 					config[key] = value
 				}
 			}
-			if _, explicit := config["model_reasoning_effort"]; !explicit {
+			if _, explicit := config["model_reasoning_effort"]; !explicit && settings.ReasoningEffort != "" {
 				config["model_reasoning_effort"] = settings.ReasoningEffort
 			}
+			c.applyThreadRuntimeSettings(settings, params, config)
 			params["config"] = config
 		}
 	}

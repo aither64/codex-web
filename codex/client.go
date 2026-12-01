@@ -459,7 +459,12 @@ type SendAcknowledgement struct {
 }
 
 type ThreadSettings struct {
-	Model string `json:"model,omitempty"`
+	// These application-owned load settings are deliberately outside ThreadPolicy
+	// and durable send options. Applying them never changes an accepted request's
+	// identity or digest. Native warm resumes may ignore load configuration.
+	DisableNativeAgents bool   `json:"-"`
+	RuntimeInstructions string `json:"-"`
+	Model               string `json:"model,omitempty"`
 	// ModelProvider is a lifecycle override, not a thread/settings/update field.
 	ModelProvider     string       `json:"modelProvider,omitempty"`
 	ReasoningEffort   string       `json:"reasoningEffort,omitempty"`
@@ -3667,6 +3672,25 @@ func (c *Client) settingsParams(settings ThreadSettings, params map[string]any, 
 	}
 	if settings.ReasoningEffort != "" {
 		config["model_reasoning_effort"] = settings.ReasoningEffort
+	}
+	c.applyThreadRuntimeSettings(settings, params, config)
+}
+
+func (c *Client) applyThreadRuntimeSettings(settings ThreadSettings, params, config map[string]any) {
+	if settings.DisableNativeAgents {
+		// V2 overrides agents.enabled, including model-selected defaults.
+		config["agents.enabled"] = false
+		config["features.multi_agent_v2"] = false
+	}
+	if instructions := settings.RuntimeInstructions; instructions != "" {
+		if stringValue(params["developerInstructions"]) == "" {
+			// An implicit cold load must retain the application's role policy.
+			c.applyThreadPolicy(params, settings.Policy, true)
+		}
+		current := stringValue(params["developerInstructions"])
+		if !strings.HasSuffix(current, instructions) {
+			params["developerInstructions"] = strings.TrimSpace(current + "\n\n" + instructions)
+		}
 	}
 }
 

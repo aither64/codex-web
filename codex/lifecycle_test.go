@@ -2,8 +2,10 @@ package codex
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -11,6 +13,57 @@ import (
 
 	"github.com/coder/websocket"
 )
+
+func TestLifecycleRuntimePolicyIsSeparateFromMessagePolicy(t *testing.T) {
+	policy := ThreadPolicy{DeveloperInstructions: "retained role", Sandbox: "workspace-write"}
+	options := TurnOptions{Model: "retained-model", ReasoningEffort: "xhigh", ThreadPolicy: policy}
+	before, _ := json.Marshal(options)
+	for _, method := range []string{"thread/start", "thread/resume", "thread/fork"} {
+		for _, id := range []string{"root-uuid", "reviewer-uuid", "implementer-uuid", "colliding-native-child", "independent-utility"} {
+			t.Run(method+"/"+id, func(t *testing.T) {
+				managed := id == "root-uuid" || id == "reviewer-uuid" || id == "implementer-uuid"
+				client := NewWithOptions("unused", ClientOptions{LifecycleRequestSettings: func(_ context.Context, request LifecycleRequest) (ThreadSettings, error) {
+					if request.ThreadID != id || request.Method != method {
+						t.Fatal(request)
+					}
+					settings := ThreadSettings{Policy: policy}
+					if managed {
+						settings.DisableNativeAgents, settings.RuntimeInstructions = true, "Use the application's saved member route."
+					}
+					return settings, nil
+				}})
+				defer client.Close()
+				config := map[string]any{"agents.enabled": true, "features.multi_agent_v2": true, "model_reasoning_effort": "xhigh"}
+				input := map[string]any{"threadId": id, "model": "retained-model", "config": config}
+				value, _, err := client.lifecycleParams(context.Background(), method, input)
+				if err != nil {
+					t.Fatal(err)
+				}
+				params := value.(map[string]any)
+				got := params["config"].(map[string]any)
+				if got["agents.enabled"] != !managed || got["features.multi_agent_v2"] != !managed || params["model"] != options.Model || got["model_reasoning_effort"] != options.ReasoningEffort {
+					t.Fatal(params)
+				}
+				if managed && (!strings.Contains(stringValue(params["developerInstructions"]), "retained role") || !strings.Contains(stringValue(params["developerInstructions"]), "saved member route")) {
+					t.Fatal("lost retained role or routing instructions", params)
+				}
+				if !managed && params["developerInstructions"] != nil || config["agents.enabled"] != true || config["features.multi_agent_v2"] != true {
+					t.Fatal("changed unmanaged thread or caller config", params, input)
+				}
+			})
+		}
+	}
+	settings := ThreadSettings{Policy: policy, DisableNativeAgents: true, RuntimeInstructions: "application route"}
+	encoded, _ := json.Marshal(settings)
+	var decoded ThreadSettings
+	if err := json.Unmarshal(encoded, &decoded); err != nil || decoded.DisableNativeAgents || decoded.RuntimeInstructions != "" || !reflect.DeepEqual(decoded.Policy, policy) {
+		t.Fatal("runtime settings leaked into durable settings", string(encoded), err)
+	}
+	after, _ := json.Marshal(options)
+	if string(before) != string(after) {
+		t.Fatal("accepted message policy changed")
+	}
+}
 
 func TestRefreshThreadSubscriptionRejoinsAfterScopedClose(t *testing.T) {
 	var allowed atomic.Bool

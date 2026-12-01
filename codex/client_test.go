@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -2010,6 +2011,7 @@ func TestPreparedSendSurvivesRestartAndRetainsAcceptanceReceipt(t *testing.T) {
 }
 
 func TestAcceptedSendRetryUsesDurableReceipt(t *testing.T) {
+	var guarded atomic.Bool
 	socket := serveUnixWebsocket(t, func(connection *websocket.Conn) error {
 		if err := handshake(connection); err != nil {
 			return err
@@ -2038,6 +2040,9 @@ func TestAcceptedSendRetryUsesDurableReceipt(t *testing.T) {
 		return nil
 	})
 	client := newTestClient(socket)
+	client.options.LifecycleRequestSettings = func(context.Context, LifecycleRequest) (ThreadSettings, error) {
+		return ThreadSettings{DisableNativeAgents: guarded.Load(), RuntimeInstructions: map[bool]string{true: "Use the saved team."}[guarded.Load()]}, nil
+	}
 	defer client.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -2049,9 +2054,15 @@ func TestAcceptedSendRetryUsesDurableReceipt(t *testing.T) {
 	if err != nil || !found || attempt.State != "accepted" || attempt.TurnID != "turn-1" {
 		t.Fatalf("accepted send receipt = %#v, %t, %v", attempt, found, err)
 	}
+	// Installing load policy must not invalidate or resend an accepted tuple.
+	guarded.Store(true)
 	retry, err := client.Send(ctx, "thread-1", "message", "client-1", "")
 	if err != nil || retry.TurnID != "turn-1" || retry.Steered {
 		t.Fatalf("stale retry = %#v, %v", retry, err)
+	}
+	after, found, err := client.sendAttempt("thread-1", "client-1", "message", "")
+	if err != nil || !found || !reflect.DeepEqual(attempt, after) {
+		t.Fatal("load policy changed accepted options/receipt", err)
 	}
 }
 
