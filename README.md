@@ -55,6 +55,13 @@ After an application closes and reopens native threads without disconnecting
 the server, call `RefreshThreadSubscription` for affected threads. It rejoins
 existing watches and retains the application's execution admission policy.
 
+Applications that support changing one worker's provider can supply the optional
+[`WorkerProvider` operation](docs/reference.md#worker-provider-selection). It uses
+the same opaque conversation ID and authorization as other controls; the adapter
+owns durable switch admission, receipts and recovery. Trusted target validation
+can use `ListModelsWithOptions` to include hidden models for a selected provider,
+then `ResolveForkThreadSettings` to retain the source reasoning effort exactly.
+
 ## Try the local example
 
 The reference application serves one trusted conversation on a loopback

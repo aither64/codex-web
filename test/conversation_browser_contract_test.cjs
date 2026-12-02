@@ -148,6 +148,24 @@ class MemoryStorage {
   assert.equal(providerRequest.options.credentials, "same-origin");
   assert.equal(providerRequest.options.method, undefined);
   providerRead.abort();
+  const workerRead = new AbortController();
+  await client.workerProvider({signal: workerRead.signal});
+  await client.workerProviderModels("subscription", {signal: workerRead.signal});
+  const workerChange = {operationId: "64a12fe8-b82a-4cb7-b777-dab94b7eb8c7", expectedRevision: "rev:one", providerId: "subscription", model: "target"};
+  await client.changeWorkerProvider(workerChange, {signal: workerRead.signal});
+  await client.workerProviderOperation(workerChange.operationId, {signal: workerRead.signal});
+  const workerRequests = requests.splice(0);
+  assert.deepEqual(workerRequests.map(({path}) => path), [
+    "/shared/conversations/opaque/worker-provider",
+    "/shared/conversations/opaque/worker-provider/models?providerId=subscription",
+    "/shared/conversations/opaque/worker-provider",
+    `/shared/conversations/opaque/worker-provider/operation?operationId=${workerChange.operationId}`,
+  ]);
+  assert.equal(workerRequests[2].options.method, "POST");
+  assert.deepEqual(JSON.parse(workerRequests[2].options.body), workerChange);
+  assert.equal("reasoningEffort" in JSON.parse(workerRequests[2].options.body), false);
+  workerRead.abort();
+  assert(workerRequests.every(({options}) => options.signal.aborted));
   assert.equal(providerRequest.options.signal.aborted, true);
   await client.thread();
   await client.threadPage();

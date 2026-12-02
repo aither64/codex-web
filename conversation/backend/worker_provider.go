@@ -1,0 +1,56 @@
+package backend
+
+// WorkerProviderState is the confirmed selection of the resolved worker. Revision
+// is an opaque adapter-owned CAS token covering original worker incarnation,
+// selection/binding, authoritative model/effort and inheritance source defaults.
+// Empty model/effort mean unknown, never permission to apply a provider default.
+type WorkerProviderState struct {
+	Revision          string           `json:"revision"`
+	ProviderID        string           `json:"providerId"`
+	Inherited         bool             `json:"inherited"`
+	DefaultProviderID string           `json:"defaultProviderId"`
+	Model             string           `json:"model"`
+	ReasoningEffort   string           `json:"reasoningEffort"`
+	Choices           []ProviderChoice `json:"choices"`
+}
+
+type ProviderChoice struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+}
+
+// WorkerProviderChange selects either an explicit ProviderID or Inherit. Omitted
+// model/effort preserve the authoritative current values. The adapter validates
+// the complete target before effects and commits any settings delta atomically.
+type WorkerProviderChange struct {
+	OperationID      string  `json:"operationId"`
+	ExpectedRevision string  `json:"expectedRevision"`
+	ProviderID       *string `json:"providerId,omitempty"`
+	Inherit          bool    `json:"inherit,omitempty"`
+	Model            *string `json:"model,omitempty"`
+	ReasoningEffort  *string `json:"reasoningEffort,omitempty"`
+}
+
+// WorkerProviderOperation separates requested intent from confirmed selection.
+// State is pending, waiting, running, completed, failed, recovery_required or
+// cancelled. Reason is a public stable code, not a native error or private URL.
+// Completed requires Applied; acceptance alone does not establish completion.
+type WorkerProviderOperation struct {
+	OperationID string               `json:"operationId"`
+	State       string               `json:"state"`
+	Reason      string               `json:"reason,omitempty"`
+	Requested   WorkerProviderChange `json:"requested"`
+	Applied     *WorkerProviderState `json:"applied,omitempty"`
+}
+
+// WorkerProviderError describes a safe pre-admission disposition. Once intent
+// exists, return its operation result or an unavailable read, preserving the ID.
+// Codes: stale_revision, invalid_target, operation_conflict, operation_not_found,
+// provider_unavailable. Err remains private to the application.
+type WorkerProviderError struct {
+	Code string
+	Err  error
+}
+
+func (e *WorkerProviderError) Error() string { return "worker provider: " + e.Code }
+func (e *WorkerProviderError) Unwrap() error { return e.Err }

@@ -51,6 +51,7 @@ type Capabilities struct {
 	Queue           bool
 	Interrupt       bool
 	Settings        bool
+	WorkerProvider  bool
 	Respond         bool
 	EventStream     bool
 	Retry           bool
@@ -267,6 +268,8 @@ func (handler *Handler) serveOperation(
 	response.Header().Set("X-Content-Type-Options", "nosniff")
 	ctx := request.Context()
 	switch operation {
+	case "worker-provider", "worker-provider/operation", "worker-provider/models":
+		handler.workerProvider(response, request, target, operation)
 	case "deliveries":
 		handler.deliveries(response, request, target, "")
 	case "retry/activity", "retry/now", "retry/stop":

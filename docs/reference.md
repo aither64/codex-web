@@ -1168,6 +1168,98 @@ constructor retains its attachment-free reconciliation acknowledgement.
 
 The legacy `Target.ProviderInfo` field forwards the same optional support. It does not change `Client` or the existing global provider endpoints.
 
+### Worker provider selection
+
+`Operations.WorkerProvider` is an optional `backend.WorkerProviderClient` group;
+the legacy `Target.WorkerProvider` forwards the same group without extending
+`Client`. Grant `Capabilities.WorkerProvider` separately from transcript reads or
+model settings. A missing group returns HTTP 501 with
+`worker_provider_unsupported`; a missing grant returns 403. Support is an adapter
+capability. Temporary provider failure does not remove support or select another
+backend. Existing read-only provider information and settings routes retain their
+contracts.
+
+The shared handler and browser client expose:
+
+| Route below the opaque conversation | Adapter method | Browser method |
+| --- | --- | --- |
+| `GET worker-provider` | `ReadWorkerProvider(ctx, Identity)` | `workerProvider({signal})` |
+| `GET worker-provider/models?providerId=ID` | `WorkerProviderModels(ctx, Identity, ID)` | `workerProviderModels(ID, {signal})` |
+| `POST worker-provider` | `ChangeWorkerProvider(ctx, Identity, change)` | `changeWorkerProvider(change, {signal})` |
+| `GET worker-provider/operation?operationId=UUID` | `ReadWorkerProviderOperation(ctx, Identity, UUID)` | `workerProviderOperation(UUID, {signal})` |
+
+`WorkerProviderState` contains the confirmed `revision`, `providerId`,
+`defaultProviderId`, `inherited`, `model`, `reasoningEffort` and available
+`choices: [{id, label}]`. Empty model/effort means unknown, not permission to use
+a default. The opaque revision must cover the original worker incarnation,
+effective selection/binding, authoritative model/effort and session/workspace
+defaults affecting inheritance. A binding counter alone is insufficient.
+Read results may omit an unavailable current provider from the choices without
+pretending another provider is selected.
+
+A change contains a stable UUID `operationId`, `expectedRevision` and either
+`providerId` or `inherit: true`. Optional `model` and `reasoningEffort` are pointer
+fields in Go: omission preserves the authoritative current value, while explicit
+empty/blank strings or null values are invalid. Model and effort changes are
+explicit manual settings; applications implementing automatic routing must preserve the proven
+source effort. The adapter resolves opaque worker identity and provider IDs to
+trusted configuration, validates the complete target tuple and commits settings
+and routing together. Browser input must never contain a native thread, socket,
+endpoint, credential reference, working directory or source-settings authority.
+The target-model read is authorized against that same worker and provider catalog
+and returns ordinary picker choices without changing routing. The adapter can
+reuse its existing provider catalog reader; shared UI does not implement native
+provider mechanics.
+
+Every request resolves and authorizes the current worker before any operation
+lookup. The adapter reconciles a duplicate operation's original immutable request
+and result before comparing its old revision with the current one. Reusing the
+ID with changed intent returns `operation_conflict`; a new stale request returns
+`stale_revision`. The shared handler deliberately does not perform an early
+current-revision comparison. It retains origin, body-bound, identity verification,
+request cancellation and mutation admission checks. The application owns the
+outer switch locks and durable journal; return promptly after admission rather
+than waiting for another turn while holding the HTTP mutation lock.
+
+`WorkerProviderOperation` has `operationId`, `requested` (the original change),
+`state`, optional public `reason` and optional confirmed `applied` state. States
+are `pending`, `waiting`, `running`, `completed`, `failed`, `recovery_required` and
+`cancelled`. Pending POSTs return 202; other results return 200. `completed`
+requires the confirmed applied selection and all required settings projections.
+Acceptance is not completion. Failure or cancellation does not imply rollback;
+retain any committed destination and expose ordinary recovery. Once native intent
+exists, lost HTTP acknowledgement keeps the same operation ID and immutable
+request; it never authorizes a replacement switch.
+
+`backend.WorkerProviderError` maps bounded pre-admission dispositions
+`stale_revision`/`operation_conflict` to 409, `invalid_target` to 400,
+`operation_not_found` to 404 and `provider_unavailable` to 503. Unknown errors use
+the existing fixed unavailable response. Public reasons, labels and requested or
+applied fields must not include native IDs/paths, endpoint URLs or credentials.
+Adapters preserve private causes separately and retain recovery records across
+restarts. This interface adds no persistence schema or automatic fallback engine.
+
+### Exact target model discovery
+
+`Client.ListModels` keeps the ordinary picker request (`includeHidden: false`,
+default configured provider). Trusted application callers can use
+`ListModelsWithOptions(ctx, ModelListOptions{ModelProvider: providerID,
+IncludeHidden: true})` for a configured target. Provider and visibility stay
+unchanged through all cursor pages; malformed or repeated cursors fail. Native
+Codex 0.172.0 supports this `modelProvider` argument. Other versions must validate
+the exact generated request schema before using it. This call does not mutate
+thread selection and is not exposed as an unrestricted browser catalog.
+
+Use the returned `Model.Model` field for exact target identity, not display name
+or `Model.ID`. `ResolveForkThreadSettings(models, source, requested)` already
+requires one exact match and supported explicit reasoning effort. Passing the
+proven source effort and only a replacement model preserves that effort, even
+when the destination's default differs. Missing source effort, absent/duplicate
+models and unsupported effort fail instead of substituting defaults. Hidden
+metadata discovery does not prove live entitlement or successful inference;
+applications must hold unavailable targets before native effects and verify
+actual availability within their own authorized rollout.
+
 `ProviderMetrics.Credits` carries reported credit availability and unlimited
 flags, plus an optional string balance. It preserves false flags and reported
 zero balances without parsing or rounding. A nil balance means no balance was

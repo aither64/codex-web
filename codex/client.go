@@ -3966,12 +3966,28 @@ func (c *Client) ArchiveThread(ctx context.Context, threadID string) error {
 	return c.Request(ctx, "thread/archive", map[string]any{"threadId": threadID}, nil)
 }
 
+// ModelListOptions selects a trusted configured provider and optionally exposes
+// hidden models for exact target validation. It does not certify entitlement.
+type ModelListOptions struct {
+	ModelProvider string
+	IncludeHidden bool
+}
+
 func (c *Client) ListModels(ctx context.Context) ([]Model, error) {
+	return c.ListModelsWithOptions(ctx, ModelListOptions{})
+}
+
+// ListModelsWithOptions preserves the same provider/visibility selection on
+// every page. Ordinary pickers should continue to use ListModels.
+func (c *Client) ListModelsWithOptions(ctx context.Context, options ModelListOptions) ([]Model, error) {
 	models := make([]Model, 0)
 	seenCursors := make(map[string]struct{})
 	var cursor string
 	for {
-		params := map[string]any{"limit": 100, "includeHidden": false}
+		params := map[string]any{"limit": 100, "includeHidden": options.IncludeHidden}
+		if options.ModelProvider != "" {
+			params["modelProvider"] = options.ModelProvider
+		}
 		if cursor != "" {
 			params["cursor"] = cursor
 		}

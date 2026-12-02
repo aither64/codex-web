@@ -300,6 +300,16 @@ export function createConversationClient(options) {
     threadPage: ({cursor, signal} = {}) => read(cursor ? `thread/page?cursor=${encodeURIComponent(cursor)}` : "thread/page", {signal}),
     activity: (options) => read("activity", options),
     provider: (options) => read("provider", options),
+    workerProvider: (options) => read("worker-provider", options),
+    workerProviderModels: (providerId, options) => read(
+      `worker-provider/models?providerId=${encodeURIComponent(providerId)}`, options,
+    ),
+    changeWorkerProvider: (change, options = {}) => request("worker-provider", {
+      method: "POST", body: JSON.stringify(change), signal: options.signal,
+    }),
+    workerProviderOperation: (operationId, options) => read(
+      `worker-provider/operation?operationId=${encodeURIComponent(operationId)}`, options,
+    ),
     retry: (options) => read("retry", options),
     setRetryEnabled: (enabled) => request("retry/enabled", {method: "POST", body: JSON.stringify({enabled})}),
     cancelRetry: () => request("retry/cancel", {method: "POST", body: "{}"}),

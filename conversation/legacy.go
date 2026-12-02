@@ -76,6 +76,7 @@ type Target struct {
 	ModelCatalog        func(context.Context) ([]codex.Model, error)
 	Activity            ActivityProvider
 	ProviderInfo        backend.ProviderInfoReader
+	WorkerProvider      backend.WorkerProviderClient
 	Retry               RetryProvider
 	RetryActivity       RetryActivityProvider
 	ThreadID            string

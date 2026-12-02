@@ -64,6 +64,19 @@ type ActivityProvider interface {
 type ProviderInfoReader interface {
 	ReadProvider(context.Context, Identity) (ProviderInfo, error)
 }
+
+// WorkerProviderClient owns selection, compare-and-set admission and durable
+// operation receipts. Identity is resolved afresh; requests contain no native
+// routing. A retry of an operation ID must reconcile its original immutable
+// request before checking the current revision, never start another switch.
+// Every call first authorizes the current worker. Models returns ordinary picker
+// choices for the requested authorized provider, never changes the selection.
+type WorkerProviderClient interface {
+	ReadWorkerProvider(context.Context, Identity) (WorkerProviderState, error)
+	WorkerProviderModels(context.Context, Identity, string) ([]Model, error)
+	ChangeWorkerProvider(context.Context, Identity, WorkerProviderChange) (WorkerProviderOperation, error)
+	ReadWorkerProviderOperation(context.Context, Identity, string) (WorkerProviderOperation, error)
+}
 type AttachmentPreparer interface {
 	Prepare(context.Context, string, string, string, []string) (string, error)
 	QueueDeleted(context.Context, string) error
@@ -90,6 +103,7 @@ type Operations struct {
 	PendingRevision PendingRevisionProvider
 	Activity        ActivityProvider
 	ProviderInfo    ProviderInfoReader
+	WorkerProvider  WorkerProviderClient
 }
 
 type SendRequest struct {

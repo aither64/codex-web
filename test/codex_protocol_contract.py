@@ -367,6 +367,13 @@ if COVERAGE_ONLY:
 for message in client_requests:
     validate("ClientRequest.json", message, f"client request {message['method']}")
 
+# These are option variants of the same outgoing call site, not new call sites.
+for params in (
+    {"limit": 100, "includeHidden": True, "modelProvider": "subscription"},
+    {"limit": 100, "includeHidden": True, "modelProvider": "subscription", "cursor": "target-next"},
+):
+    validate("ClientRequest.json", request("model/list", params), "scoped hidden model catalog request")
+
 for method, name in (("thread/start", "ThreadStart"), ("thread/resume", "ThreadResume"), ("thread/fork", "ThreadFork")):
     require_root_property(f"v2/{name}Params.json", "modelProvider", "explicit lifecycle routing")
     require_root_property(f"v2/{name}Response.json", "modelProvider", "effective lifecycle routing")
@@ -923,6 +930,9 @@ for field in (
     "supportedReasoningEfforts",
 ):
     require_declared_property("v2/ModelListResponse.json", "Model", field, "model/list result")
+
+for field in ("modelProvider", "includeHidden"):
+    require_root_property("v2/ModelListParams.json", field, "scoped hidden model catalog")
 
 for message in server_requests:
     require_fields(
