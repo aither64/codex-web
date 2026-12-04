@@ -4740,7 +4740,7 @@ func handshake(connection *websocket.Conn) error {
 	return err
 }
 
-func serveUnixWebsocket(t *testing.T, handler func(*websocket.Conn) error) string {
+func serveUnixWebsocket(t testing.TB, handler func(*websocket.Conn) error) string {
 	t.Helper()
 	directory, err := os.MkdirTemp("/tmp", "wpc-")
 	if err != nil {

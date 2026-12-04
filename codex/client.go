@@ -1260,7 +1260,13 @@ func (c *Client) requestOnAdmission(ctx context.Context, connection *websocket.C
 		if result == nil || len(response.result) == 0 {
 			return nil
 		}
-		if err := json.Unmarshal(response.result, result); err != nil {
+		var decodeErr error
+		if page, ok := result.(*submissionItemPage); ok {
+			decodeErr = page.decode(response.result)
+		} else {
+			decodeErr = json.Unmarshal(response.result, result)
+		}
+		if err := decodeErr; err != nil {
 			return fmt.Errorf("decode %s response: %w", method, err)
 		}
 		return nil
@@ -3456,15 +3462,15 @@ func (c *Client) requireSubmissionAttemptsExcept(ctx context.Context, threadID s
 			resolved[entry.ClientUserMessageID] = digest
 		}
 	}
-	err = c.walkThreadItems(ctx, threadID, func(entry threadItemEntry) (bool, error) {
-		if stringValue(entry.Item["type"]) != "userMessage" {
+	err = c.walkSubmissionItems(ctx, threadID, func(entry submissionItemEntry) (bool, error) {
+		if stringValue(entry.Item.Type) != "userMessage" {
 			return false, nil
 		}
-		clientID := stringValue(entry.Item["clientId"])
+		clientID := stringValue(entry.Item.ClientID)
 		if _, tracked := queueAttempts[clientID]; !tracked {
 			return false, nil
 		}
-		text, err := userMessageText(entry.Item)
+		text, err := entry.Item.userMessageText()
 		if err != nil {
 			return false, fmt.Errorf("queued message attempt has invalid history: %w", err)
 		}
