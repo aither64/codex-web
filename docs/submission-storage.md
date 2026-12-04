@@ -58,6 +58,14 @@ compares the backends using synthetic retained receipts.
 
 ## Bounded history discovery
 
+`FindMessageIdentity` checks a client ID and canonical text against all native
+item pages without constructing display transcripts. It returns only the native
+turn/item identity and never imports a submission receipt or infers original
+options. Applications can compare this evidence across provider-fork ancestors
+while retaining their own receipt ownership rules. Incomplete or conflicting
+history returns an error, never proof of absence. This read does not grant
+execution admission or protect against unmanaged concurrent native writers.
+
 `SendAttemptedWithOptionsResumable` is an opt-in alternative to
 `SendAttemptedWithOptions` for callers whose context cannot cover a mature
 thread's full history. An incomplete call returns an error, including the
