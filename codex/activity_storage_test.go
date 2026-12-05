@@ -273,6 +273,90 @@ func TestActivityDelayedTerminalMetadataClipsAtServerBoundary(t *testing.T) {
 	}
 }
 
+func TestActivityCompletedTrailingOverrunRetainsSupportedLowerBounds(t *testing.T) {
+	for _, notification := range []bool{true, false} {
+		t.Run(fmt.Sprint(notification), func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "activity")
+			r := startActivity(t, path)
+			first := TurnMetadata{ID: "turn", Status: "inProgress", StartedAtMS: 1000}
+			r.reconcile("thread", "connection:1", []TurnMetadata{first}, map[string]any{"type": "active"}, 51000, r.revision("thread"))
+			activityEvent(r, "connection:1", "item/tool/requestUserInput", 1, map[string]any{
+				"threadId": "thread", "turnId": "turn", "itemId": "question", "isBlocking": true,
+			}, 51000)
+			r.reconcile("thread", "connection:1", []TurnMetadata{first}, map[string]any{"type": "active", "activeFlags": []any{"waitingOnUserInput"}}, 63000, r.revision("thread"))
+			completed := TurnMetadata{ID: "turn", Status: "completed", StartedAtMS: 1000, CompletedAtMS: 60000}
+			if notification {
+				activityEvent(r, "connection:1", "turn/completed", nil, map[string]any{
+					"threadId": "thread", "turn": map[string]any{"id": "turn", "status": "completed", "startedAt": 1, "completedAt": 60},
+				}, 63000)
+			} else {
+				r.reconcile("thread", "connection:1", []TurnMetadata{completed}, map[string]any{"type": "idle"}, 63000, r.revision("thread"))
+			}
+			activityEvent(r, "connection:1", "turn/started", nil, map[string]any{
+				"threadId": "thread", "turn": map[string]any{"id": "second", "status": "inProgress", "startedAt": 65},
+			}, 65000)
+			turns := []TurnMetadata{completed, {ID: "second", Status: "inProgress", StartedAtMS: 65000}}
+			r.reconcile("thread", "connection:1", turns, map[string]any{"type": "active"}, 68000, r.revision("thread"))
+			assert := func(got ActivitySnapshot) {
+				t.Helper()
+				if got.WorkingMS != 50000 || got.WaitingMS != 9000 || got.UnclassifiedMS != 3000 || got.BetweenTurnsMS != 5000 ||
+					got.CoverageComplete || !got.TimingApproximate || got.CurrentTurnID != "second" {
+					t.Fatalf("trailing overrun projection = %#v", got)
+				}
+			}
+			assert(r.snapshot("thread", turns, "thread", 68000))
+			assert(r.snapshot("thread", turns, "thread", 68000))
+			if err := r.Close(); err != nil {
+				t.Fatal(err)
+			}
+			restored, err := NewActivityRecorder(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer restored.Close()
+			prepareActivity(t, restored)
+			assert(restored.snapshot("thread", turns, "thread", 68000))
+		})
+	}
+}
+
+func TestProjectActivityTurnRejectsUnsupportedUnknownBounds(t *testing.T) {
+	turn := TurnMetadata{ID: "turn", Status: "completed", StartedAtMS: 1000, CompletedAtMS: 60000}
+	valid := activityTurnRecord{
+		ID: "turn", StartedAtMS: 1000, CompletedAtMS: 60000, FirstMS: 1000, ThroughMS: 63000,
+		WorkingMS: 50000, WaitingMS: 12000, Final: true, BoundsUnknown: true,
+	}
+	projection, ok := projectActivityTurn(valid, turn, turn.StartedAtMS, turn.CompletedAtMS)
+	if !ok || !projection.partial || projection.working != 47000 || projection.waiting != 9000 || projection.coverageStart != 1000 {
+		t.Fatalf("valid projection = %#v, %t", projection, ok)
+	}
+	tests := map[string]struct {
+		record activityTurnRecord
+		turn   TurnMetadata
+	}{
+		"leading":             {record: func() activityTurnRecord { value := valid; value.FirstMS = 999; return value }(), turn: turn},
+		"failed":              {record: valid, turn: func() TurnMetadata { value := turn; value.Status = "failed"; return value }()},
+		"not final":           {record: func() activityTurnRecord { value := valid; value.Final = false; return value }(), turn: turn},
+		"missing start":       {record: func() activityTurnRecord { value := valid; value.StartedAtMS = 0; return value }(), turn: turn},
+		"mismatched end":      {record: func() activityTurnRecord { value := valid; value.CompletedAtMS--; return value }(), turn: turn},
+		"no trailing overrun": {record: func() activityTurnRecord { value := valid; value.ThroughMS = 60000; return value }(), turn: turn},
+		"impossible counters": {record: func() activityTurnRecord { value := valid; value.WorkingMS = 63000; return value }(), turn: turn},
+		"overflow": {record: func() activityTurnRecord {
+			value := valid
+			value.WorkingMS = int64(^uint64(0) >> 1)
+			value.WaitingMS = 1
+			return value
+		}(), turn: turn},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			if got, ok := projectActivityTurn(test.record, test.turn, test.turn.StartedAtMS, test.turn.CompletedAtMS); ok {
+				t.Fatalf("accepted unsupported record: %#v", got)
+			}
+		})
+	}
+}
+
 func TestActivityOversizedThreadStateDoesNotDisableOtherThreads(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "activity")
 	r, err := NewActivityRecorder(path)

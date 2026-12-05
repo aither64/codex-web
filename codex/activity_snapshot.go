@@ -48,6 +48,55 @@ type activityPrefix struct {
 	totals             ActivitySnapshot
 }
 
+type activityTurnProjection struct {
+	working, waiting int64
+	coverageStart    int64
+	partial          bool
+}
+
+func addNonnegativeActivityDurations(left, right int64) (int64, bool) {
+	if left < 0 || right < 0 || left > int64(^uint64(0)>>1)-right {
+		return 0, false
+	}
+	return left + right, true
+}
+
+// projectActivityTurn keeps the exact path unchanged and recovers only the
+// lower bounds supported by a completed record whose final observed bucket
+// extends beyond the server's second-precision completion boundary.
+func projectActivityTurn(record activityTurnRecord, turn TurnMetadata, start, end int64) (activityTurnProjection, bool) {
+	if record.ID != turn.ID || !validActivityRecord(record) {
+		return activityTurnProjection{}, false
+	}
+	total, valid := addNonnegativeActivityDurations(record.WorkingMS, record.WaitingMS)
+	if !valid {
+		return activityTurnProjection{}, false
+	}
+	if !record.BoundsUnknown && record.FirstMS >= start && record.ThroughMS <= end &&
+		(record.StartedAtMS == 0 || record.StartedAtMS == start) &&
+		(record.CompletedAtMS == 0 || record.CompletedAtMS == end) && total <= end-start {
+		return activityTurnProjection{working: record.WorkingMS, waiting: record.WaitingMS, coverageStart: record.FirstMS}, true
+	}
+	if turn.Status != "completed" || !record.Final || !record.BoundsUnknown ||
+		record.StartedAtMS == 0 || record.CompletedAtMS == 0 ||
+		record.StartedAtMS != start || record.CompletedAtMS != end ||
+		record.FirstMS < start || record.FirstMS > end || record.ThroughMS <= end {
+		return activityTurnProjection{}, false
+	}
+	observed := record.ThroughMS - record.FirstMS
+	if total > observed {
+		return activityTurnProjection{}, false
+	}
+	excess := record.ThroughMS - end
+	working := max(int64(0), record.WorkingMS-excess)
+	waiting := max(int64(0), record.WaitingMS-excess)
+	known, valid := addNonnegativeActivityDurations(working, waiting)
+	if !valid || known > end-start {
+		return activityTurnProjection{}, false
+	}
+	return activityTurnProjection{working: working, waiting: waiting, coverageStart: record.FirstMS, partial: true}, true
+}
+
 func (result *ActivitySnapshot) addHistory(value ActivitySnapshot) {
 	result.SentMessages += value.SentMessages
 	result.ReceivedMessages += value.ReceivedMessages
@@ -184,23 +233,20 @@ func (r *ActivityRecorder) snapshotContextCached(ctx context.Context, threadID s
 			}
 		}
 		known := int64(0)
-		if exists && !record.BoundsUnknown && record.FirstMS >= start && record.ThroughMS <= end &&
-			(record.StartedAtMS == 0 || record.StartedAtMS == start) &&
-			(record.CompletedAtMS == 0 || record.CompletedAtMS == turn.CompletedAtMS) {
-			known = record.WorkingMS + record.WaitingMS
-			if known > end-start {
-				known = 0
-			} else {
-				result.WorkingMS += record.WorkingMS
-				open := int64(0)
-				if live != nil && live.TurnID == turn.ID && live.State == "waiting" && live.Active {
-					open = min(live.OpenWaitingMS, record.WaitingMS)
-				}
-				result.WaitingMS += record.WaitingMS - open
-				result.OpenWaitingMS += open
-				if record.FirstMS > 0 && (result.CoverageStartMS == 0 || record.FirstMS < result.CoverageStartMS) {
-					result.CoverageStartMS = record.FirstMS
-				}
+		if projection, ok := projectActivityTurn(record, turn, start, end); exists && ok {
+			known = projection.working + projection.waiting
+			result.WorkingMS += projection.working
+			open := int64(0)
+			if !projection.partial && live != nil && live.TurnID == turn.ID && live.State == "waiting" && live.Active {
+				open = min(live.OpenWaitingMS, projection.waiting)
+			}
+			result.WaitingMS += projection.waiting - open
+			result.OpenWaitingMS += open
+			if projection.coverageStart > 0 && (result.CoverageStartMS == 0 || projection.coverageStart < result.CoverageStartMS) {
+				result.CoverageStartMS = projection.coverageStart
+			}
+			if projection.partial {
+				result.CoverageComplete = false
 			}
 		}
 		result.UnclassifiedMS += end - start - known

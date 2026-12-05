@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -53,6 +54,56 @@ func TestHistoryAggregateHasNoTotalTurnCeiling(t *testing.T) {
 	if next.TotalToolCalls != len(turns) || prefix.count != len(turns)-2 {
 		t.Fatalf("incremental aggregate: %#v, prefix %d", next, prefix.count)
 	}
+}
+
+func TestActivityPrefixFoldsProjectedTrailingOverrunOnce(t *testing.T) {
+	r, err := NewActivityRecorder(filepath.Join(t.TempDir(), "activity"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	prepareActivity(t, r)
+	thread := r.lookup("thread")
+	<-thread.loaded
+	turns := []TurnMetadata{
+		{ID: "one", Status: "completed", StartedAtMS: 1000, CompletedAtMS: 60000, CountsKnown: true},
+		{ID: "two", Status: "completed", StartedAtMS: 65000, CompletedAtMS: 70000, CountsKnown: true},
+		{ID: "three", Status: "completed", StartedAtMS: 71000, CompletedAtMS: 72000, CountsKnown: true},
+		{ID: "four", Status: "completed", StartedAtMS: 73000, CompletedAtMS: 74000, CountsKnown: true},
+	}
+	records := map[string]activityTurnRecord{
+		"one":   {ID: "one", StartedAtMS: 1000, CompletedAtMS: 60000, FirstMS: 1000, ThroughMS: 63000, WorkingMS: 50000, WaitingMS: 12000, Final: true, BoundsUnknown: true},
+		"two":   {ID: "two", StartedAtMS: 65000, CompletedAtMS: 70000, FirstMS: 65000, ThroughMS: 70000, WorkingMS: 5000, Final: true},
+		"three": {ID: "three", StartedAtMS: 71000, CompletedAtMS: 72000, FirstMS: 71000, ThroughMS: 72000, WorkingMS: 1000, Final: true},
+		"four":  {ID: "four", StartedAtMS: 73000, CompletedAtMS: 74000, FirstMS: 73000, ThroughMS: 74000, WorkingMS: 1000, Final: true},
+	}
+	thread.mu.Lock()
+	thread.durable = activityCheckpoint{Schema: 1, ThreadID: "thread", Turns: records}
+	thread.mu.Unlock()
+	thread.historyMu.Lock()
+	thread.history = maps.Clone(records)
+	thread.historyMu.Unlock()
+	var prefix activityPrefix
+	assert := func(got ActivitySnapshot, working int64) {
+		t.Helper()
+		if got.WorkingMS != working || got.WaitingMS != 9000 || got.UnclassifiedMS != 3000 || got.CoverageComplete || !got.TimingApproximate {
+			t.Fatalf("folded projection = %#v", got)
+		}
+	}
+	assert(r.snapshotContextCached(context.Background(), "thread", turns, "thread", 80000, nil, &prefix), 54000)
+	if prefix.count != 2 {
+		t.Fatalf("prefix count = %d", prefix.count)
+	}
+	turns = append(turns, TurnMetadata{ID: "five", Status: "completed", StartedAtMS: 75000, CompletedAtMS: 76000, CountsKnown: true})
+	five := activityTurnRecord{ID: "five", StartedAtMS: 75000, CompletedAtMS: 76000, FirstMS: 75000, ThroughMS: 76000, WorkingMS: 1000, Final: true}
+	thread.mu.Lock()
+	thread.durable.Turns["five"] = five
+	thread.mu.Unlock()
+	thread.historyMu.Lock()
+	thread.history["five"] = five
+	thread.historyMu.Unlock()
+	assert(r.snapshotContextCached(context.Background(), "thread", turns, "thread", 80000, nil, &prefix), 55000)
+	assert(r.snapshotContextCached(context.Background(), "thread", turns, "thread", 80000, nil, &prefix), 55000)
 }
 
 func fixtureResult(result, value any) error {
