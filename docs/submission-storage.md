@@ -66,6 +66,16 @@ while retaining their own receipt ownership rules. Incomplete or conflicting
 history returns an error, never proof of absence. This read does not grant
 execution admission or protect against unmanaged concurrent native writers.
 
+`FindMessageIdentityResumable` provides the same read-only result for local
+persisted rollouts. It builds a disposable index of native user-message IDs and
+text digests, shared across different submission IDs on the same thread. Each
+lookup revalidates native metadata, connection generation and the rollout file,
+then refreshes native pages through the previously verified head. Canceled
+backfills retain validated pages; partial reads never establish absence. Source
+replacement, truncation or changed lineage invalidates the index. No options or
+receipts are imported, and duplicate identities or changed text remain errors.
+This avoids rescanning an entire provider lineage for every new message.
+
 `SendAttemptedWithOptionsResumable` is an opt-in alternative to
 `SendAttemptedWithOptions` for callers whose context cannot cover a mature
 thread's full history. An incomplete call returns an error, including the

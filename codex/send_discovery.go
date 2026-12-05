@@ -12,6 +12,7 @@ import (
 // the same history-dependent size as walkThreadItems; no transcript is retained.
 type sendDiscoveryKey struct {
 	clientID, textDigest, action, optionsDigest string
+	identities                                  bool
 }
 
 type sendDiscoveryLookup struct {
@@ -42,6 +43,7 @@ type sendDiscovery struct {
 	source       sendDiscoverySource
 	walk         threadItemWalk
 	match        sentMessageMatch
+	identities   map[string]messageIdentityRecord
 	head         sendDiscoveryAnchor
 	complete     bool
 	negativeSize int64
@@ -140,52 +142,14 @@ func (c *Client) SendAttemptedWithOptionsResumable(
 		return false, err
 	}
 	defer lock.Unlock()
-	key := sendDiscoveryKey{clientID, queueTextDigest(text), action, normalized.Digest}
-	hint := c.takeSendDiscovery(threadID, key)
+	key := sendDiscoveryKey{clientID: clientID, textDigest: queueTextDigest(text), action: action, optionsDigest: normalized.Digest}
 	found, err = c.sendDiscoveryAttempt(threadID, clientID, text, action, normalized.Digest)
 	if err != nil || found {
 		return found, err
 	}
-	source, err := c.sendDiscoverySource(ctx, threadID)
+	hint, err := c.discoverSendHistory(ctx, threadID, text, clientID, key)
 	if err != nil {
-		if hint != nil {
-			c.saveSendDiscovery(threadID, hint)
-		}
 		return false, err
-	}
-	if hint == nil || !hint.source.valid(source) {
-		hint = &sendDiscovery{key: key, source: source, walk: newThreadItemWalk()}
-	} else {
-		// Appended bytes may now belong to the retained proof. Future calls
-		// must validate this newer prefix, not just the original file length.
-		hint.source = source
-	}
-	// Malformed pages, identity conflicts and failed durable writes discard the
-	// hint. Cancellation/transport failures keep only earlier completed pages.
-	defer func() {
-		var transport *TransportError
-		if !found && (err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.As(err, &transport)) {
-			c.saveSendDiscovery(threadID, hint)
-		}
-	}()
-	for {
-		if err = c.continueSendDiscovery(ctx, threadID, text, clientID, hint); err != nil {
-			return false, err
-		}
-		current, sourceErr := c.sendDiscoverySource(ctx, threadID)
-		if sourceErr != nil {
-			return false, sourceErr
-		}
-		if !hint.source.valid(current) {
-			return false, errors.New("send discovery rollout changed during proof")
-		}
-		appended := current.file.Size() > hint.negativeSize
-		hint.source = current
-		if hint.match.found || !appended {
-			break
-		}
-		// Growth during proof needs another native head refresh. File size
-		// alone cannot establish that an appended exact input is absent.
 	}
 
 	if err := ctx.Err(); err != nil {
@@ -204,6 +168,61 @@ func (c *Client) SendAttemptedWithOptionsResumable(
 		return false, err
 	}
 	return true, nil
+}
+
+// Both receipt discovery and read-only identity indexing use the same validated
+// native pages, append catch-up and disposable cancellation checkpoints.
+func (c *Client) discoverSendHistory(ctx context.Context, threadID, text, clientID string, key sendDiscoveryKey) (_ *sendDiscovery, err error) {
+	hint := c.takeSendDiscovery(threadID, key)
+	source, err := c.sendDiscoverySource(ctx, threadID)
+	if err != nil {
+		if hint != nil {
+			c.saveSendDiscovery(threadID, hint)
+		}
+		return nil, err
+	}
+	if hint == nil || !hint.source.valid(source) {
+		hint = &sendDiscovery{key: key, source: source, walk: newThreadItemWalk()}
+		if key.identities {
+			hint.identities = make(map[string]messageIdentityRecord)
+		}
+	} else {
+		// Appended bytes may now belong to the retained proof. Future calls
+		// must validate this newer prefix, not just the original file length.
+		hint.source = source
+	}
+	// Malformed pages, identity conflicts and failed durable writes discard the
+	// hint. Cancellation/transport failures keep only earlier completed pages.
+	defer func() {
+		var transport *TransportError
+		if (err == nil && !hint.match.found) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.As(err, &transport) {
+			c.saveSendDiscovery(threadID, hint)
+		}
+	}()
+	for {
+		if err = c.continueSendDiscovery(ctx, threadID, text, clientID, hint); err != nil {
+			return nil, err
+		}
+		current, sourceErr := c.sendDiscoverySource(ctx, threadID)
+		if sourceErr != nil {
+			return nil, sourceErr
+		}
+		if !hint.source.valid(current) {
+			return nil, errors.New("send discovery rollout changed during proof")
+		}
+		appended := current.file.Size() > hint.negativeSize
+		hint.source = current
+		if hint.match.found || !appended {
+			break
+		}
+		// Growth during proof needs another native head refresh. File size
+		// alone cannot establish that an appended exact input is absent.
+	}
+
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return hint, nil
 }
 
 func (c *Client) continueSendDiscovery(ctx context.Context, threadID, text, clientID string, hint *sendDiscovery) error {
@@ -227,7 +246,7 @@ func (c *Client) continueSendDiscovery(ctx context.Context, threadID, text, clie
 		}
 		match := hint.match
 		for _, entry := range entries {
-			stop, err := match.visit(entry, clientID, text)
+			stop, err := hint.visit(&match, entry, clientID, text)
 			if err != nil {
 				return err
 			}
@@ -285,7 +304,7 @@ func (c *Client) catchupSendDiscovery(ctx context.Context, threadID, text, clien
 		} else if _, exists := hint.walk.seenIDs[anchor.itemID]; exists {
 			return false, errors.New("send discovery head anchor reordered")
 		}
-		stop, err := match.visit(entry, clientID, text)
+		stop, err := hint.visit(&match, entry, clientID, text)
 		if err != nil {
 			return false, err
 		}

@@ -675,7 +675,7 @@ func TestSendDiscoveryExpiredHintRestarts(t *testing.T) {
 		t.Fatalf("partial %v %v", found, err)
 	}
 	c.sendDiscoveryMu.Lock()
-	c.sendDiscoveries[sendDiscoveryLookup{"thread", sendDiscoveryKey{"client", queueTextDigest("message"), "action", mustDiscoveryOptions(t)}}].lastUsed = time.Now().Add(-pageCursorIdle - time.Second)
+	c.sendDiscoveries[sendDiscoveryLookup{"thread", sendDiscoveryKey{clientID: "client", textDigest: queueTextDigest("message"), action: "action", optionsDigest: mustDiscoveryOptions(t)}}].lastUsed = time.Now().Add(-pageCursorIdle - time.Second)
 	c.sendDiscoveryMu.Unlock()
 	if found, err := discoverBounded(t, p, c, 1); found || !errors.Is(err, context.Canceled) {
 		t.Fatalf("expired %v %v", found, err)

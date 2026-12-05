@@ -41,3 +41,56 @@ func (c *Client) FindMessageIdentity(ctx context.Context, threadID, clientID, te
 	}
 	return identity, found, nil
 }
+
+// A record holds only identity and canonical text digest, never tool output or
+// a receipt. Conflicts for other client IDs do not affect an unrelated lookup.
+type messageIdentityRecord struct {
+	identity   MessageIdentity
+	textDigest string
+	invalid    bool
+}
+
+func (hint *sendDiscovery) visit(match *sentMessageMatch, entry threadItemEntry, clientID, text string) (bool, error) {
+	if hint.identities == nil {
+		return match.visit(entry, clientID, text)
+	}
+	id := stringValue(entry.Item["clientId"])
+	if stringValue(entry.Item["type"]) != "userMessage" || id == "" {
+		return false, nil
+	}
+	canonical, err := userMessageText(entry.Item)
+	record := messageIdentityRecord{
+		identity:   MessageIdentity{TurnID: entry.TurnID, ItemID: stringValue(entry.Item["id"])},
+		textDigest: queueTextDigest(canonical), invalid: err != nil,
+	}
+	if previous, found := hint.identities[id]; found && previous != record {
+		record.invalid = true
+	}
+	hint.identities[id] = record
+	return false, nil
+}
+
+// FindMessageIdentityResumable has FindMessageIdentity's read-only semantics,
+// with a disposable per-thread index shared by all client-ID lookups. It requires
+// a locally accessible persisted rollout. Each call validates the source and
+// refreshes native pages through the previous head, catching appended messages.
+// Cancellation retains validated pages; incomplete proof never means absence.
+func (c *Client) FindMessageIdentityResumable(ctx context.Context, threadID, clientID, text string) (MessageIdentity, bool, error) {
+	if threadID == "" || clientID == "" {
+		return MessageIdentity{}, false, errors.New("message lookup requires thread and client identities")
+	}
+	lock := c.queueUpdateLock(threadID)
+	if err := lock.LockContext(ctx); err != nil {
+		return MessageIdentity{}, false, err
+	}
+	defer lock.Unlock()
+	hint, err := c.discoverSendHistory(ctx, threadID, "", "", sendDiscoveryKey{identities: true})
+	if err != nil {
+		return MessageIdentity{}, false, err
+	}
+	record, found := hint.identities[clientID]
+	if found && (record.invalid || record.textDigest != queueTextDigest(text)) {
+		return MessageIdentity{}, false, errors.New("native message identity is malformed or conflicting")
+	}
+	return record.identity, found, nil
+}
