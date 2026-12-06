@@ -103,7 +103,7 @@ func (c *Client) RunEphemeralTurn(ctx context.Context, opts EphemeralTurnOptions
 
 // RunPromptedEphemeralTurn runs one bounded naming turn on a private connection
 // using gpt-6-luna with low or high effort and the matching immutable catalog.
-// Catalog support includes raw Codex 0.164, 0.165 and 0.172; each release still
+// Catalog support includes raw Codex 0.164, 0.165, 0.172 and 0.174; each release still
 // needs its own native acceptance. Tools may be advertised or attempted:
 // prompt instructions are guidance,
 // not an enforced tool-effect isolation boundary. The caller verifies the

@@ -14,8 +14,9 @@ repository's flake merely to select a release.
 The strict `RunEphemeralTurn` contract supports Codex 0.163.0 with both existing
 model profiles. `RunPromptedEphemeralTurn` supports naming with raw Codex 0.164.0
 or 0.165.0 and Luna with low or high effort. It also accepts the separate exact
-0.172.0 Luna catalog. Before live use, run the experimental-schema and native
-checks against the selected 0.172.0 executable. The strict profiles remain
+0.172.0 Luna catalog, whose bytes are retained for 0.174.0. Before live use, run
+the experimental-schema and matching native checks against the selected 0.172.0
+or 0.174.0 executable. The strict profiles remain
 low-only. The prompted contract retains the bounded runner and fixed defenses.
 Its prompt
 guides the model without establishing tool-effect isolation. Preserve both API
@@ -80,6 +81,12 @@ while the
 strict helper retains its original model/catalog pairs. Every other content or
 model combination fails; no caller supplies an acceptance hash.
 
+For `--version 0.174.0`, use upstream tag `rust-v0.174.0`, commit
+`2d42293d1d32079068f1e4ed8aa70fdbf146ec01`. Its full and derived catalog bytes
+match 0.172 exactly. The helper verifies both hashes, reuses
+`codex/ephemeral_luna_models_0172.json` without rewriting it, and writes separate
+0.174 provenance. Content equality does not identify the native release.
+
 For `--version 0.163.0`, the helper regenerates the strict catalogs and their
 original provenance. For `--version 0.164.0`, it verifies that both generated
 catalogs match the existing canonical resources, then writes separate prompted
@@ -102,8 +109,8 @@ changes for its combined final review before long native tests.
 
 Catalog preparation can run focused fake-transport controls and
 `python3 test/codex_protocol_contract.py --coverage-only codex/client.go` without
-starting a native binary. The 0.172 catalog does not establish compatibility with
-an older native selector. Checked-in schemas omit experimental fields and cannot
+starting a native binary. The shared 0.172/0.174 catalog does not establish
+compatibility with either native selector. Checked-in schemas omit experimental fields and cannot
 replace experimental-schema validation. Reuse exact existing schema evidence
 when available; otherwise generate the schemas once from the selected binary
 when native execution is authorized. Validate the full corpus and fixed config

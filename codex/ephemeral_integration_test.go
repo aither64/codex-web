@@ -550,7 +550,12 @@ func TestPromptedEphemeral0172ProtocolIntegration(t *testing.T) {
 	runEphemeralProtocolIntegration(t, "0.172.0")
 }
 
+func TestPromptedEphemeral0174ProtocolIntegration(t *testing.T) {
+	runEphemeralProtocolIntegration(t, "0.174.0")
+}
+
 const integrationPrompted0172NativeHash = "f73aeb0f2b64a1b8ad9b45705722ad9fd34fc1a59ea3ed08460a010766fc7dcd"
+const integrationPrompted0174NativeHash = "76b6b93cf41c2733651133b109914e6cccb80a5e782564ee26e7c39e7590a186"
 
 func runEphemeralProtocolIntegration(t *testing.T, nativeVersion string) {
 	prompted := nativeVersion != "0.163.0"
@@ -572,6 +577,9 @@ func runEphemeralProtocolIntegration(t *testing.T, nativeVersion string) {
 	if nativeVersion == "0.172.0" && expected != integrationPrompted0172NativeHash {
 		t.Fatal("0.172 candidate differs from the reviewed selected package")
 	}
+	if nativeVersion == "0.174.0" && expected != integrationPrompted0174NativeHash {
+		t.Fatal("0.174 candidate differs from the reviewed selected package")
+	}
 	version := "codex-cli 0.163.0"
 	selector := "TestEphemeralProtocolIntegration"
 	if prompted {
@@ -581,6 +589,9 @@ func runEphemeralProtocolIntegration(t *testing.T, nativeVersion string) {
 		}
 		if nativeVersion == "0.172.0" {
 			selector = "TestPromptedEphemeral0172ProtocolIntegration"
+		}
+		if nativeVersion == "0.174.0" {
+			selector = "TestPromptedEphemeral0174ProtocolIntegration"
 		}
 		if integrationUtilityModel() != "gpt-6-luna" {
 			t.Fatal("prompted native naming requires CODEX_EPHEMERAL_TEST_MODEL=gpt-6-luna")
@@ -634,7 +645,7 @@ func runEphemeralProtocolIntegration(t *testing.T, nativeVersion string) {
 	if nativeVersion == "0.165.0" {
 		expectedSourceHash = "1384625c0b6b3e67d3c60da29becea2b017f2c283fc1e2d05b8edafb4698eb10"
 	}
-	if nativeVersion == "0.172.0" {
+	if nativeVersion == "0.172.0" || nativeVersion == "0.174.0" {
 		expectedSourceHash = "d50b6749506d97e5f334dbabcb666eb1689f423cf3e88cfabdcf3c536b873068"
 	}
 	if !unchanged || sourceHash != expectedSourceHash {
@@ -1904,7 +1915,7 @@ func newEphemeralIntegrationHarness(t *testing.T, binary, nft string, owner ephe
 	}
 	h.catalog, err = filepath.EvalSymlinks(catalogPath)
 	validCatalog := validEphemeralCatalog(h.catalog, integrationUtilityModel())
-	if nativeVersion == "0.172.0" {
+	if nativeVersion == "0.172.0" || nativeVersion == "0.174.0" {
 		validCatalog = integrationValid0172Catalog(h.catalog, integrationUtilityModel())
 	}
 	if err != nil || !validCatalog {
