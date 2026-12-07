@@ -285,13 +285,18 @@ Continuation does not replay original input or tools, and cannot guarantee
 exactly-once external effects from an interrupted task.
 
 `ReadTurnContext(ctx, threadID, turnID)` supplies trusted Go callers with the
-exact execution context from a native Codex 0.163.0 rollout. It verifies the
+exact execution context from a supported native Codex rollout. It verifies the
 native session identity and canonical directory, matches `turn_id`, and returns
 model, effort, collaboration mode, approval/sandbox policy, approval reviewer
 and optional permission profile. Policy JSON uses the native snake-case layout,
 including `danger-full-access`, and is validated against supported pinned shapes.
 This projection excludes prompts, developer instructions, provider and MCP data;
 it is not an HTTP endpoint or a complete source of authorization.
+
+Codex 0.174.0 omits the collaboration mode for ordinary default-mode turns.
+The reader recognizes that omission only when the matching session metadata
+identifies this version. Explicit default and plan modes remain supported;
+missing modes from older or unknown versions and malformed explicit modes refuse.
 
 The reader shares the rollout-file boundary and record scanner used for display
 metadata. It scans a fixed file snapshot with cancellation and a 64 MiB record

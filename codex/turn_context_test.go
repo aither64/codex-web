@@ -113,3 +113,57 @@ func TestNativeContextPoliciesValidatePinnedShapes(t *testing.T) {
 		}
 	}
 }
+
+func TestReadExactTurnContextNative174DefaultModeOmission(t *testing.T) {
+	var record map[string]any
+	if err := json.Unmarshal([]byte(nativeContextFixture), &record); err != nil {
+		t.Fatal(err)
+	}
+	payload := record["payload"].(map[string]any)
+	for _, tc := range []struct {
+		name, version string
+		mode          any
+		present       bool
+		want          string
+	}{
+		{"174 omitted", "0.174.0", nil, false, "default"},
+		{"174 explicit default", "0.174.0", map[string]any{"mode": "default"}, true, "default"},
+		{"174 explicit plan", "0.174.0", map[string]any{"mode": "plan"}, true, "plan"},
+		{"163 explicit plan", "0.163.0", map[string]any{"mode": "plan"}, true, "plan"},
+		{"163 omitted", "0.163.0", nil, false, ""},
+		{"unknown omitted", "", nil, false, ""},
+		{"future omitted", "0.175.0", nil, false, ""},
+		{"174 null", "0.174.0", nil, true, ""},
+		{"174 empty", "0.174.0", map[string]any{}, true, ""},
+		{"174 unknown", "0.174.0", map[string]any{"mode": "unknown"}, true, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			delete(payload, "collaboration_mode")
+			if tc.present {
+				payload["collaboration_mode"] = tc.mode
+			}
+			row, err := json.Marshal(record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			meta, err := json.Marshal(map[string]any{"type": "session_meta", "payload": map[string]any{"id": "thread-1", "cwd": "/workspace", "cli_version": tc.version}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(t.TempDir(), "rollout.jsonl")
+			if err := os.WriteFile(path, append(append(meta, '\n'), append(row, '\n')...), 0600); err != nil {
+				t.Fatal(err)
+			}
+			got, err := readExactTurnContext(context.Background(), path, "thread-1", "queued-turn", "/workspace")
+			if tc.want == "" {
+				if err == nil {
+					t.Fatal("unsupported mode accepted")
+				}
+				return
+			}
+			if err != nil || got.CollaborationMode != tc.want {
+				t.Fatalf("mode=%q error=%v", got.CollaborationMode, err)
+			}
+		})
+	}
+}

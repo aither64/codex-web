@@ -12,7 +12,7 @@ import (
 	"slices"
 )
 
-// TurnContext is an exact native Codex 0.163.0 rollout projection, available
+// TurnContext is an exact supported native Codex rollout projection, available
 // only to trusted Go callers. It does not prove provider, instructions or MCP
 // authority and never exposes arbitrary context or developer instruction text.
 type TurnContext struct {
@@ -52,6 +52,7 @@ func readExactTurnContext(ctx context.Context, path, threadID, turnID, cwd strin
 	// A long turn can put its context outside the display metadata's fixed tail.
 	scanner := rolloutRecordScanner(pageContextReader{ctx: ctx, reader: io.LimitReader(file, before.Size())}, true)
 	matchedSession := false
+	cliVersion := ""
 	var found *TurnContext
 	for scanner.Scan() {
 		if err := ctx.Err(); err != nil {
@@ -65,12 +66,16 @@ func readExactTurnContext(ctx context.Context, path, threadID, turnID, cwd strin
 			return TurnContext{}, errors.New("invalid native rollout record")
 		}
 		if record.Type == "session_meta" {
-			var session struct{ ID, Cwd string }
+			var session struct {
+				ID, Cwd    string
+				CLIVersion string `json:"cli_version"`
+			}
 			if json.Unmarshal(record.Payload, &session) != nil {
 				return TurnContext{}, errors.New("invalid native session metadata")
 			}
 			if session.ID == threadID && session.Cwd == cwd {
 				matchedSession = true
+				cliVersion = session.CLIVersion
 			} else if matchedSession {
 				return TurnContext{}, errors.New("native rollout changed session identity")
 			}
@@ -88,7 +93,7 @@ func readExactTurnContext(ctx context.Context, path, threadID, turnID, cwd strin
 		if identity.TurnID != turnID {
 			continue
 		}
-		value, err := projectTurnContext(record.Payload, threadID, turnID, cwd)
+		value, err := projectTurnContext(record.Payload, threadID, turnID, cwd, cliVersion)
 		if err != nil {
 			return TurnContext{}, err
 		}
@@ -123,14 +128,12 @@ func completeRolloutRecord(data []byte, atEOF bool) (int, []byte, error) {
 	return 0, nil, nil
 }
 
-func projectTurnContext(raw json.RawMessage, threadID, turnID, cwd string) (TurnContext, error) {
+func projectTurnContext(raw json.RawMessage, threadID, turnID, cwd, cliVersion string) (TurnContext, error) {
 	var payload struct {
-		Cwd    string `json:"cwd"`
-		Model  string `json:"model"`
-		Effort string `json:"effort"`
-		Mode   struct {
-			Mode string `json:"mode"`
-		} `json:"collaboration_mode"`
+		Cwd      string          `json:"cwd"`
+		Model    string          `json:"model"`
+		Effort   string          `json:"effort"`
+		Mode     json.RawMessage `json:"collaboration_mode"`
 		Approval json.RawMessage `json:"approval_policy"`
 		Sandbox  json.RawMessage `json:"sandbox_policy"`
 		Reviewer string          `json:"approvals_reviewer"`
@@ -138,9 +141,19 @@ func projectTurnContext(raw json.RawMessage, threadID, turnID, cwd string) (Turn
 	}
 	if json.Unmarshal(raw, &payload) != nil || payload.Cwd != cwd || payload.Model == "" || len(payload.Model) > 4096 ||
 		!slices.Contains([]string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}, payload.Effort) ||
-		!slices.Contains([]string{"default", "plan"}, payload.Mode.Mode) ||
 		!slices.Contains([]string{"user", "auto_review", "guardian_subagent"}, payload.Reviewer) {
 		return TurnContext{}, errors.New("incomplete or unsupported native turn context")
+	}
+	var mode struct {
+		Mode string `json:"mode"`
+	}
+	if len(payload.Mode) == 0 && cliVersion == "0.174.0" {
+		// Native 0.174 persists a mode only for Plan or after an earlier
+		// explicit mode (StepSettings::active_collaboration_mode). Omission
+		// therefore means Default; older and unknown formats remain strict.
+		mode.Mode = "default"
+	} else if json.Unmarshal(payload.Mode, &mode) != nil || !slices.Contains([]string{"default", "plan"}, mode.Mode) {
+		return TurnContext{}, errors.New("incomplete or unsupported native collaboration mode")
 	}
 	approval, err := validatedNativeApproval(payload.Approval)
 	if err != nil {
@@ -155,7 +168,7 @@ func projectTurnContext(raw json.RawMessage, threadID, turnID, cwd string) (Turn
 		return TurnContext{}, err
 	}
 
-	return TurnContext{ThreadID: threadID, TurnID: turnID, Cwd: cwd, Model: payload.Model, ReasoningEffort: payload.Effort, CollaborationMode: payload.Mode.Mode, ApprovalPolicy: approval, SandboxPolicy: sandbox, ApprovalsReviewer: payload.Reviewer, PermissionProfile: profile}, nil
+	return TurnContext{ThreadID: threadID, TurnID: turnID, Cwd: cwd, Model: payload.Model, ReasoningEffort: payload.Effort, CollaborationMode: mode.Mode, ApprovalPolicy: approval, SandboxPolicy: sandbox, ApprovalsReviewer: payload.Reviewer, PermissionProfile: profile}, nil
 }
 
 func validatedNativeApproval(raw json.RawMessage) (json.RawMessage, error) {
