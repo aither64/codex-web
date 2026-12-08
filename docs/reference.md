@@ -543,6 +543,13 @@ mtime, or a change in the previous 4 KiB tail immediately clears the cached
 mode and exact times. An
 incomplete final record is retried after later growth.
 
+Background consumers that need recent text and turn status can use
+`Client.ReadRecentThread`. It reads the same newest page and validates its native
+source and connection generation, without retaining a pagination cursor or
+starting rollout scans for display timestamps, collaboration mode or citations.
+It returns native text and available live or approximate timestamps. Use
+`ReadThreadPage` for browser presentation and access to older entries.
+
 The rollout metadata cache expires 60 seconds after its last full suffix scan
 began. Cache hits and incremental appends do not extend that age. On expiry, a
 page withholds rollout-derived mode and exact times, sets `metadataPending`,

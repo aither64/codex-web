@@ -234,7 +234,19 @@ func (c *Client) ReadThreadPage(ctx context.Context, threadID, cursor string) (T
 	return c.readThreadPage(ctx, threadID, cursor, c.pagedHistoryRequest)
 }
 
+// ReadRecentThread reads the newest page's native text and status for background
+// observers. It does not scan rollouts for display metadata, present citations,
+// or retain a continuation. Use ReadThreadPage for browser presentation.
+func (c *Client) ReadRecentThread(ctx context.Context, threadID string) (Transcript, error) {
+	page, err := c.readThreadPageData(ctx, threadID, "", c.pagedHistoryRequest, false)
+	return page.Transcript, err
+}
+
 func (c *Client) readThreadPage(ctx context.Context, threadID, cursor string, request pageRequestFunc) (TranscriptPage, error) {
+	return c.readThreadPageData(ctx, threadID, cursor, request, true)
+}
+
+func (c *Client) readThreadPageData(ctx context.Context, threadID, cursor string, request pageRequestFunc, presentation bool) (TranscriptPage, error) {
 	var state pageContinuation
 	var err error
 	if cursor != "" {
@@ -429,19 +441,26 @@ func (c *Client) readThreadPage(ctx context.Context, threadID, cursor string, re
 	}
 	slices.Reverse(page.Entries)
 	page.HasOlder = state.itemCursor != "" || state.turnIndex < len(state.turns) || state.turnCursor != ""
-	if page.HasOlder {
+	if page.HasOlder && presentation {
 		page.OlderCursor, err = c.savePageCursor(state)
 		if err != nil {
 			return TranscriptPage{}, err
 		}
 	}
-	mode, times, pending := c.pageMetadataSnapshot(threadID, path, state.identity, generation, file, page.Entries)
+	var mode string
+	var times map[transcriptItemKey]itemTimestamps
+	pending := true
+	if presentation {
+		mode, times, pending = c.pageMetadataSnapshot(threadID, path, state.identity, generation, file, page.Entries)
+	}
 	if settings, _, ok := c.cachedSettings(threadID); ok && validPageMode(settings.settings.CollaborationMode) {
 		mode = settings.settings.CollaborationMode
 	}
 	page.CollaborationMode, page.MetadataPending = mode, pending || mode == ""
 	c.applyTranscriptTimestamps(threadID, page.Entries, times)
-	c.presentCitations(threadID, identity, path, generation, file, page.Entries, c.pagedHistoryRequest)
+	if presentation {
+		c.presentCitations(threadID, identity, path, generation, file, page.Entries, c.pagedHistoryRequest)
+	}
 	if c.pageGeneration() != generation {
 		return TranscriptPage{}, &TranscriptCursorError{Code: "transcript_reset_required"}
 	}

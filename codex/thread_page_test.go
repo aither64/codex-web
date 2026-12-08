@@ -15,6 +15,13 @@ import (
 )
 
 func pageFixture(t *testing.T, count int, failedTurns int, emptyTurns ...int) (func(string) (TranscriptPage, error), string) {
+	client, request, rollout := pageFixtureClient(t, count, failedTurns, emptyTurns...)
+	return func(cursor string) (TranscriptPage, error) {
+		return client.readThreadPage(context.Background(), "thread-1", cursor, request)
+	}, rollout
+}
+
+func pageFixtureClient(t *testing.T, count int, failedTurns int, emptyTurns ...int) (*Client, pageRequestFunc, string) {
 	t.Helper()
 	empty := 0
 	if len(emptyTurns) > 0 {
@@ -95,9 +102,35 @@ func pageFixture(t *testing.T, count int, failedTurns int, emptyTurns ...int) (f
 	}
 	client := newTestClient("/tmp/codex-page-test-unused.sock")
 	t.Cleanup(client.Close)
-	return func(cursor string) (TranscriptPage, error) {
-		return client.readThreadPage(context.Background(), "thread-1", cursor, request)
-	}, rollout
+	return client, request, rollout
+}
+
+func TestRecentThreadOmitsDisplayWork(t *testing.T) {
+	client, request, _ := pageFixtureClient(t, 101, 0)
+	page, err := client.readThreadPageData(context.Background(), "thread-1", "", request, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page.ThreadID != "thread-1" || page.Status != "idle" || page.LatestTurnID != "turn-000" || len(page.Entries) != 100 || !page.HasOlder {
+		t.Fatalf("recent transcript lost native data: %#v", page)
+	}
+	if page.Entries[99].Text != "message-0" || page.Entries[99].TurnStatus != "completed" {
+		t.Fatalf("recent message changed: %#v", page.Entries[99])
+	}
+	client.pageMu.Lock()
+	metadata, cursors := len(client.pageMetadata), len(client.pageCursors)
+	client.pageMu.Unlock()
+	if metadata != 0 || cursors != 0 || page.OlderCursor != nil {
+		t.Fatal("background observation started display work or retained pagination")
+	}
+	if _, err := client.readThreadPage(context.Background(), "thread-1", "", request); err != nil {
+		t.Fatal(err)
+	}
+	client.pageMu.Lock()
+	defer client.pageMu.Unlock()
+	if len(client.pageMetadata) != 1 || len(client.pageCursors) != 1 {
+		t.Fatal("normal page stopped enriching metadata or supporting pagination")
+	}
 }
 
 func TestReadThreadPageWalksAllItemsAndRetryIsStable(t *testing.T) {
