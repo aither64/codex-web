@@ -2442,9 +2442,10 @@ func (c *Client) threadItems(
 // threadItemWalk retains validation identities, never item bodies. A page is
 // committed only after its entire response and consumer have been validated.
 type threadItemWalk struct {
-	cursor      string
-	seenCursors map[string]struct{}
-	seenIDs     map[string]struct{}
+	cursor         string
+	seenCursors    map[string]struct{}
+	seenIDs        map[string]struct{}
+	submissionOnly bool
 }
 
 func newThreadItemWalk() threadItemWalk {
@@ -2456,12 +2457,21 @@ func (c *Client) nextThreadItems(ctx context.Context, threadID string, walk *thr
 	if walk.cursor != "" {
 		params["cursor"] = walk.cursor
 	}
-	var page struct {
-		Data       *[]threadItemEntry `json:"data"`
-		NextCursor *string            `json:"nextCursor"`
+	var page threadItemPage
+	var submissionPage submissionItemPage
+	var result any = &page
+	if walk.submissionOnly {
+		result = &submissionPage
 	}
-	if err := c.Request(ctx, "thread/items/list", params, &page); err != nil {
+	if err := c.Request(ctx, "thread/items/list", params, result); err != nil {
 		return nil, nil, err
+	}
+	if walk.submissionOnly {
+		var err error
+		page, err = submissionPage.itemPage()
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 	if page.Data == nil {
 		return nil, nil, errors.New("thread/items/list returned no data")
@@ -2504,7 +2514,12 @@ func (walk *threadItemWalk) commit(entries []threadItemEntry, next *string) {
 func (c *Client) walkThreadItems(
 	ctx context.Context, threadID string, visit func(threadItemEntry) (bool, error),
 ) error {
-	walk := newThreadItemWalk()
+	return c.walkThreadItemPages(ctx, threadID, newThreadItemWalk(), visit)
+}
+
+func (c *Client) walkThreadItemPages(
+	ctx context.Context, threadID string, walk threadItemWalk, visit func(threadItemEntry) (bool, error),
+) error {
 	for {
 		entries, next, err := c.nextThreadItems(ctx, threadID, &walk)
 		if err != nil {
@@ -3456,7 +3471,9 @@ func (c *Client) requireSubmissionAttemptsExcept(ctx context.Context, threadID s
 			resolved[entry.ClientUserMessageID] = digest
 		}
 	}
-	err = c.walkThreadItems(ctx, threadID, func(entry threadItemEntry) (bool, error) {
+	walk := newThreadItemWalk()
+	walk.submissionOnly = true
+	err = c.walkThreadItemPages(ctx, threadID, walk, func(entry threadItemEntry) (bool, error) {
 		if stringValue(entry.Item["type"]) != "userMessage" {
 			return false, nil
 		}
