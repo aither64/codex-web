@@ -3,6 +3,7 @@ package codex
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,7 +18,8 @@ func TestReadExactTurnContextMatchesExecutionAndHidesUnrelatedPayload(t *testing
 	path := filepath.Join(t.TempDir(), "rollout.jsonl")
 	other := strings.ReplaceAll(nativeContextFixture, "queued-turn", "later-turn")
 	other = strings.ReplaceAll(other, "execution-model", "current-default-model")
-	text := nativeSessionFixture + "\n" + nativeContextFixture + "\n" + nativeContextFixture + "\n" + other + "\n"
+	unkeyed := strings.ReplaceAll(nativeContextFixture, `"turn_id":"queued-turn",`, "")
+	text := nativeSessionFixture + "\n" + unkeyed + "\n" + nativeContextFixture + "\n" + nativeContextFixture + "\n" + other + "\n"
 	if err := os.WriteFile(path, []byte(text), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -45,14 +47,25 @@ func TestReadExactTurnContextRejectsMissingPartialForeignAndConflictingRecords(t
 		{"conflict", nativeSessionFixture + "\n" + nativeContextFixture + "\n" + strings.ReplaceAll(nativeContextFixture, "execution-model", "different-model") + "\n"},
 		{"invalid policy", nativeSessionFixture + "\n" + strings.ReplaceAll(nativeContextFixture, "danger-full-access", "unknown") + "\n"},
 		{"incomplete", nativeSessionFixture + "\n" + strings.ReplaceAll(nativeContextFixture, `"effort":"xhigh",`, "") + "\n"},
+		{"malformed", nativeSessionFixture + "\n" + "{invalid}\n"},
+		{"omitted turn id", nativeSessionFixture + "\n" + strings.ReplaceAll(nativeContextFixture, `"turn_id":"queued-turn",`, "") + "\n"},
+		{"empty turn id", nativeSessionFixture + "\n" + strings.ReplaceAll(nativeContextFixture, `"turn_id":"queued-turn"`, `"turn_id":""`) + "\n"},
+		{"null turn id", nativeSessionFixture + "\n" + strings.ReplaceAll(nativeContextFixture, `"turn_id":"queued-turn"`, `"turn_id":null`) + "\n"},
+		{"empty payload", nativeSessionFixture + "\n" + `{"type":"turn_context","payload":{}}` + "\n"},
+		{"null payload", nativeSessionFixture + "\n" + `{"type":"turn_context","payload":null}` + "\n"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "rollout.jsonl")
 			if err := os.WriteFile(path, []byte(test.text), 0600); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := readExactTurnContext(context.Background(), path, "thread-1", "queued-turn", "/workspace"); err == nil {
+			_, err := readExactTurnContext(context.Background(), path, "thread-1", "queued-turn", "/workspace")
+			if err == nil {
 				t.Fatal("unproved execution context accepted")
+			}
+			missing := test.name == "missing" || test.name == "foreign turn"
+			if errors.Is(err, ErrTurnContextUnavailable) != missing {
+				t.Fatalf("missing context classification: %v", err)
 			}
 			if test.name == "partial" {
 				file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0600)

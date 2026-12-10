@@ -12,6 +12,12 @@ import (
 	"slices"
 )
 
+// ErrTurnContextUnavailable means a complete, stable rollout with matching
+// session identity contains no context for the requested turn. It does not
+// describe read failures, partial records or an unsupported context that exists.
+// Callers must establish that the turn is terminal before treating it as final.
+var ErrTurnContextUnavailable = errors.New("exact native turn context is unavailable")
+
 // TurnContext is an exact supported native Codex rollout projection, available
 // only to trusted Go callers. It does not prove provider, instructions or MCP
 // authority and never exposes arbitrary context or developer instruction text.
@@ -52,6 +58,7 @@ func readExactTurnContext(ctx context.Context, path, threadID, turnID, cwd strin
 	// A long turn can put its context outside the display metadata's fixed tail.
 	scanner := rolloutRecordScanner(pageContextReader{ctx: ctx, reader: io.LimitReader(file, before.Size())}, true)
 	matchedSession := false
+	unkeyedContext := false
 	cliVersion := ""
 	var found *TurnContext
 	for scanner.Scan() {
@@ -90,6 +97,12 @@ func readExactTurnContext(ctx context.Context, path, threadID, turnID, cwd strin
 		if json.Unmarshal(record.Payload, &identity) != nil {
 			return TurnContext{}, errors.New("invalid native turn context identity")
 		}
+		if identity.TurnID == "" {
+			// Retained formats can omit turn IDs. They cannot establish
+			// absence, but need not hide a later exact supported context.
+			unkeyedContext = true
+			continue
+		}
 		if identity.TurnID != turnID {
 			continue
 		}
@@ -112,8 +125,14 @@ func readExactTurnContext(ctx context.Context, path, threadID, turnID, cwd strin
 	if !os.SameFile(before, after) || before.Size() != after.Size() || !before.ModTime().Equal(after.ModTime()) {
 		return TurnContext{}, errors.New("native rollout changed during context read")
 	}
-	if !matchedSession || found == nil {
-		return TurnContext{}, errors.New("exact native turn context is unavailable")
+	if !matchedSession {
+		return TurnContext{}, errors.New("native rollout session identity did not match")
+	}
+	if found == nil {
+		if unkeyedContext {
+			return TurnContext{}, errors.New("native turn context identity is unavailable")
+		}
+		return TurnContext{}, ErrTurnContextUnavailable
 	}
 	return *found, nil
 }
