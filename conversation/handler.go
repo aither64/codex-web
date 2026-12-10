@@ -42,6 +42,8 @@ var assetFiles embed.FS
 // operations. Applications should grant only the operations their own policy
 // allows for the current request.
 type Capabilities struct {
+	GoalRead        bool
+	GoalWrite       bool
 	DurableDelivery bool
 	Read            bool
 	Pending         bool
@@ -268,6 +270,8 @@ func (handler *Handler) serveOperation(
 	response.Header().Set("X-Content-Type-Options", "nosniff")
 	ctx := request.Context()
 	switch operation {
+	case "goal":
+		handler.goal(response, request, target)
 	case "worker-provider", "worker-provider/operation", "worker-provider/models":
 		handler.workerProvider(response, request, target, operation)
 	case "deliveries":
@@ -474,11 +478,15 @@ func (handler *Handler) serveOperation(
 			handler.rejectOperation(response, request)
 			return
 		}
-		if !handler.requireSupport(response, request, target.Operations.Interrupt != nil) {
+		if !handler.requireSupport(response, request, target.Operations.Interrupt != nil || target.Operations.Stop != nil) {
 			return
 		}
 
 		if !handler.decodeEmpty(response, request) {
+			return
+		}
+		if target.Operations.Stop != nil {
+			handler.stop(response, request, target)
 			return
 		}
 		if err := target.Operations.Interrupt.Interrupt(ctx, target.Identity); err != nil {

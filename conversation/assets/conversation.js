@@ -269,10 +269,13 @@ export function createConversationClient(options) {
     const headers = {...(init.headers || {})};
     if (init.body !== undefined) headers["Content-Type"] = "application/json";
     const deadline = !init.method || init.method === "GET" ? new AbortController() : null;
-    const timer = deadline ? setTimeout(() => deadline.abort(new Error("Conversation request timed out")), 35_000) : null;
+    const goalRead = operation === "goal" && deadline !== null;
+    const deadlineMs = goalRead ? Math.min(refreshPolicy.readDeadlineMs, refreshPolicy.transcriptDeadlineMs / 2) : 35_000;
+    const timer = deadline ? setTimeout(() => deadline.abort(new Error("Conversation request timed out")), deadlineMs) : null;
     const signals = [options.signal, init.signal, deadline?.signal].filter(Boolean);
     const signal = signals.length ? AbortSignal.any(signals) : undefined;
-    try {
+    let abortListener;
+    const perform = async () => {
       const response = await fetchRequest(joinURLPath(target.apiBase, operation), {
         credentials: "same-origin", ...init, signal, headers,
       });
@@ -285,6 +288,8 @@ export function createConversationClient(options) {
         error.notSent = payload.notSent === true;
         error.notQueued = payload.notQueued === true;
         error.proof = payload.proof;
+		error.snapshot = payload.snapshot;
+		error.stop = payload.stop;
         error.retryable = payload.retryable === true;
         error.pending = payload.pending === true;
         error.clientUserMessageId = typeof payload.clientUserMessageId === "string" ? payload.clientUserMessageId : "";
@@ -292,7 +297,23 @@ export function createConversationClient(options) {
         throw error;
       }
       return payload;
-    } finally { clearTimeout(timer); }
+    };
+    try {
+      if (!goalRead) return await perform();
+      // An optional goal read must release a joined transcript refresh even
+      // when fetch or response parsing ignores the composed abort signal.
+      const canceled = new Promise((_, reject) => {
+        abortListener = () => reject(signal.reason);
+        if (signal.aborted) abortListener();
+        else signal.addEventListener("abort", abortListener, {once: true});
+      });
+      return await Promise.race([
+        Promise.resolve().then(() => { signal.throwIfAborted(); return perform(); }), canceled,
+      ]);
+    } finally {
+      clearTimeout(timer);
+      if (abortListener) signal.removeEventListener("abort", abortListener);
+    }
   };
   const read = (operation, options = {}) => request(operation, {signal: options.signal});
   const client = {
@@ -300,6 +321,8 @@ export function createConversationClient(options) {
     threadPage: ({cursor, signal} = {}) => read(cursor ? `thread/page?cursor=${encodeURIComponent(cursor)}` : "thread/page", {signal}),
     activity: (options) => read("activity", options),
     provider: (options) => read("provider", options),
+	goal: (options) => read("goal", options),
+	mutateGoal: (change, options = {}) => request("goal", {method: "POST", body: JSON.stringify(change), signal: options.signal}),
     workerProvider: (options) => read("worker-provider", options),
     workerProviderModels: (providerId, options) => read(
       `worker-provider/models?providerId=${encodeURIComponent(providerId)}`, options,

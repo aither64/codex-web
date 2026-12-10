@@ -41,6 +41,85 @@ application owns the execution hold and must allow this only after user action.
 Use cold history/queue reads while held and withhold event subscriptions and
 settings updates, which can otherwise resume a thread.
 
+### Optional native goals
+
+`GetGoal` passively returns a persisted native goal or nil. Unlike the legacy
+boolean `HasActiveGoal`, it reports `ErrGoalsDisabled` separately from an absent
+goal. `SetGoal` and `ClearGoal` require trusted `GoalOriginUser` or
+`GoalOriginAutomatic`; browser input must never choose that provenance. They
+have no operation receipt or caller-visible CAS. A lost or invalid mutation
+response reports `ErrGoalOutcomeUnknown`: read current state and reconcile
+explicitly, without replaying the write.
+
+`GoalSetParams` updates objective, status and budget independently. Its
+`GoalBudgetUpdate{Present: false}` preserves the current allowance;
+`{Present: true, Value: nil}` requests the native configured maximum or unlimited
+when no maximum exists; a positive value sets the allowance within native
+configuration. Existing-goal edits preserve counters and creation time, even
+when a complete goal becomes active again. An exhausted goal can remain
+`budgetLimited` when resumed. Objective text is trimmed and limited to 4,000
+Unicode scalar values. Time usage is telemetry, not a deadline; native token
+limits request cooperative wrap-up rather than immediate tool cancellation.
+Usage includes native descendants. It excludes threads created independently by
+an application.
+
+The native runtime owns continuation. A passive read or browser reconnect must
+not resume a thread or replay goal setters. `DecodeGoalNotification` validates
+updated/cleared payloads; ordinary thread subscriptions already invalidate on
+those notifications, so applications can add `client.goal({signal})` to their
+existing single-flight conversation refresh. `client.mutateGoal(change, {signal})`
+performs one request. Aborting a request does not prove a mutation was cancelled.
+
+The neutral `backend.Operations.GoalRead` and `GoalWrite` groups and
+`conversation.Capabilities.GoalRead` / `GoalWrite` grants are optional and
+independent. Nil providers remain unsupported. `GET /goal` returns
+`{threadId, goal}` with an explicit null when absent. `POST /goal` accepts
+`{action, expectedGoal, objective?, tokenBudget?}`, where action is `edit`,
+`pause`, `resume` or `clear`. Fields are exact and unique; routing, provenance,
+operation IDs and synthetic revision fields are not accepted. The expected goal
+is a semantic draft conflict check over thread, creation time, objective, status
+and allowance, not native CAS. Accounting progress does not invalidate a draft.
+Manual objective/budget edits require an idle native turn. Errors distinguish
+`goal_conflict`, `goal_busy`, `goal_disabled`, `goal_unsupported`,
+`goal_unavailable` and `goal_outcome_unknown`; refresh through authorized reads.
+To create a goal, send `{action:"create", expectedGoal:null,
+expectedThreadId, objective, tokenBudget?}` with an explicit null and the native
+thread ID from the last successful read. The thread ID is only a comparison
+guard against the independently resolved target, never a routing selector; other
+actions reject that field. Creation requires a fresh successful absent-goal read
+and a known idle turn. Any existing goal, including a complete one, conflicts.
+The adapter sends one user-origin active Set with the requested objective and
+only an explicitly supplied budget; omitting it uses the native configured
+default. Native continuation may start. This is not CAS against other native
+clients, and an unknown write outcome must not be replayed automatically.
+No automatic-setting or agent-intent policy is implemented by this contract.
+
+`CodexGoalOperations(reader, writer, stopper, turns)` constructs only those
+optional groups from supplied scoped native providers. Applications keep their
+existing verifier, current thread/generation admission and mutation lock. Supply
+these groups through `Target.GoalRead`, `GoalWrite` and `Stop`, or expose the
+optional native interfaces on the resolved client. The adapter never unwraps a
+scoped client to use a global one. Existing implementations of the required
+`conversation.Client` interface do not need new methods.
+
+`Client.Interrupt` keeps literal native turn interruption. It does not pause an
+active goal. `StopGoal` pauses before interruption and reconciles the native goal;
+`StopGoalWithInterrupt` accepts the application's existing scoped interrupt
+callback to preserve its retry/cancellation safeguards. That callback runs even
+when idle and can return `ErrNoActiveTurn` to identify the idle case. An exhausted
+budget's non-active limit state also prevents further goal continuation.
+
+When an optional `backend.Stopper` is supplied, the existing `/interrupt` route
+uses it under the Interrupt grant without requiring GoalRead or GoalWrite.
+Success returns `goalPaused`, `interrupted` and `idle`. The optional goal snapshot
+is omitted unless GoalRead is granted. A partial failure returns
+`stop_incomplete` with bounded stage outcomes in the response's `stop` field (`error.stop` in the browser client). It must not be
+presented as stopped or retried automatically. Pause alone allows the current
+turn to finish, and Clear removes the goal record without interrupting work.
+Neither Stop nor goal edits are atomic against an independent native client.
+Without a Stopper, legacy `/interrupt` behavior and its `{ok: true}` response
+remain unchanged. Goal completion never requests application/session cleanup.
+
 Set `ClientOptions.AllowImplicitResume` to check application execution permission
 before subscription loading and reconnect restoration, including watches that
 survived a disconnect. The callback reads application state and must not call

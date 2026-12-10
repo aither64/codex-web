@@ -40,6 +40,21 @@ func adaptLegacyTarget(target Target) BackendTarget {
 		ProviderInfo:   target.ProviderInfo,
 		WorkerProvider: target.WorkerProvider,
 	}
+	reader, _ := target.Client.(GoalReader)
+	writer, _ := target.Client.(GoalWriter)
+	stopper, _ := target.Client.(GoalStopper)
+	turns, _ := target.Client.(GoalTurnReader)
+	goals := CodexGoalOperations(reader, writer, stopper, turns)
+	result.Operations.GoalRead, result.Operations.GoalWrite, result.Operations.Stop = goals.GoalRead, goals.GoalWrite, goals.Stop
+	if target.GoalRead != nil {
+		result.Operations.GoalRead = target.GoalRead
+	}
+	if target.GoalWrite != nil {
+		result.Operations.GoalWrite = target.GoalWrite
+	}
+	if target.Stop != nil {
+		result.Operations.Stop = target.Stop
+	}
 	if _, ok := target.Client.(TranscriptPageReader); ok {
 		result.Operations.Page = adapter
 	}

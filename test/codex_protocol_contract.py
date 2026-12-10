@@ -355,6 +355,13 @@ client_requests.extend([
     request("thread/turns/list", {"threadId": "thread-1", "limit": 1, "sortDirection": "desc", "itemsView": "notLoaded"}),
     request("turn/start", {"threadId": "thread-1", "input": text_input, "clientUserMessageId": "stable-retry", "model": "gpt-6.1-sol", "effort": "xhigh"}),
 ])
+# Typed goal helpers are separate production call sites; mutations retain
+# explicit provenance and no invented operation/revision field.
+client_requests.extend([
+    request("thread/goal/get", {"threadId": "thread-1"}),
+    request("thread/goal/set", {"threadId": "thread-1", "objective": "Amended objective", "origin": "automatic"}),
+    request("thread/goal/clear", {"threadId": "thread-1", "origin": "user"}),
+])
 implemented_calls = Counter(call_pattern.findall(client_source))
 covered_calls = Counter(message["method"] for message in client_requests)
 if implemented_calls != covered_calls:
@@ -1086,3 +1093,21 @@ for method, timestamp, file_name in (
         raise SystemExit("ephemeral async question convention differs")
 
 print("Codex App Server protocol contract is compatible")
+
+# Preserve absent/null/positive budget updates, all known statuses, and native
+# events. No generated type is treated as proof of mutation replay or CAS.
+for status in ("active", "paused", "blocked", "usageLimited", "budgetLimited", "complete"):
+    goal = {"threadId": "thread-1", "objective": "Objective", "status": status,
+            "tokenBudget": None, "tokensUsed": 12, "timeUsedSeconds": 3,
+            "createdAt": 1, "updatedAt": 2}
+    validate("v2/ThreadGoalGetResponse.json", {"goal": goal}, "typed goal read")
+    validate("v2/ThreadGoalSetResponse.json", {"goal": goal}, "typed goal mutation result")
+    validate("ServerNotification.json", {"method": "thread/goal/updated", "params": {
+        "threadId": "thread-1", "turnId": None, "goal": goal}}, "goal invalidation")
+for budget in (None, 1000):
+    validate("ClientRequest.json", request("thread/goal/set", {
+        "threadId": "thread-1", "tokenBudget": budget, "origin": "user"}), "nullable goal budget")
+validate("ServerNotification.json", {"method": "thread/goal/cleared", "params": {"threadId": "thread-1"}}, "goal clear invalidation")
+
+for cleared in (True, False):
+    validate("v2/ThreadGoalClearResponse.json", {"cleared": cleared}, "typed goal clear result")

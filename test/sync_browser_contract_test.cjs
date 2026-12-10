@@ -1,5 +1,6 @@
 const assert = require("node:assert/strict");
 const {test} = require("node:test");
+const {getEventListeners} = require("node:events");
 const moduleReady = import("../conversation/assets/sync.js");
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
@@ -224,6 +225,70 @@ test("read deadlines abort hung fetches without changing mutation deadlines", as
   }});
   await sender.message("explicit send", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
   assert.equal(mutationSignal, undefined);
+});
+
+for (const stalled of ["fetch", "body"]) test(`optional goal deadline settles an abort-ignoring ${stalled}`, async t => {
+  const {createConversationClient} = await import("../conversation/assets/conversation.js");
+  const {refreshPolicy} = await import("../conversation/assets/refresh.js");
+  t.mock.timers.enable({apis: ["setTimeout"]});
+  let release, signal, calls = 0, rejected = false, resolved = false;
+  const hung = new Promise(resolve => { release = resolve; });
+  const client = createConversationClient({id: "example", fetch: (_, init) => {
+    calls++; signal = init.signal;
+    return stalled === "fetch" ? hung : Promise.resolve({ok: true, json: () => hung});
+  }});
+  const read = client.goal();
+  read.then(() => { resolved = true; }, () => { rejected = true; });
+  const failure = assert.rejects(read, /timed out/);
+  await settle();
+  assert.equal(getEventListeners(signal, "abort").length, 1);
+  const deadline = Math.min(refreshPolicy.readDeadlineMs, refreshPolicy.transcriptDeadlineMs / 2);
+  assert.equal(deadline, 10_000);
+  t.mock.timers.tick(deadline - 1); await settle();
+  assert.equal(rejected, false); assert.equal(signal.aborted, false);
+  t.mock.timers.tick(1); await failure;
+  assert.equal(signal.aborted, true);
+  assert.equal(getEventListeners(signal, "abort").length, 0);
+  release(stalled === "fetch" ? {ok: true, json: async () => ({late: true})} : {late: true});
+  await settle();
+  assert.equal(resolved, false); assert.equal(calls, 1);
+});
+
+for (const parent of ["client", "request"]) test(`optional goal read settles on ${parent} cancellation and clears resources`, async t => {
+  const {createConversationClient} = await import("../conversation/assets/conversation.js");
+  t.mock.timers.enable({apis: ["setTimeout"]});
+  const aborts = t.mock.method(AbortController.prototype, "abort");
+  const controller = new AbortController();
+  let signal, release, calls = 0;
+  const client = createConversationClient({id: "example", ...(parent === "client" ? {signal: controller.signal} : {}),
+    fetch: (_, init) => { calls++; signal = init.signal; return new Promise(resolve => { release = resolve; }); },
+  });
+  const read = client.goal(parent === "request" ? {signal: controller.signal} : undefined);
+  const failure = assert.rejects(read, /superseded/);
+  await settle();
+  controller.abort(new Error("superseded")); await failure;
+  assert.equal(getEventListeners(signal, "abort").length, 0);
+  const count = aborts.mock.callCount();
+  t.mock.timers.tick(35_000); await settle();
+  assert.equal(aborts.mock.callCount(), count, "parent cancellation clears the deadline timer");
+  release({ok: true, json: async () => ({late: true})}); await settle();
+  assert.equal(calls, 1);
+  await assert.rejects(client.goal({signal: controller.signal}), /superseded/);
+  assert.equal(calls, 1, "an already canceled read does not call transport");
+});
+
+test("successful optional goal reads clear their deadline and abort listener", async t => {
+  const {createConversationClient} = await import("../conversation/assets/conversation.js");
+  t.mock.timers.enable({apis: ["setTimeout"]});
+  const aborts = t.mock.method(AbortController.prototype, "abort");
+  let signal;
+  const client = createConversationClient({id: "example", fetch: async (_, init) => {
+    signal = init.signal; return {ok: true, json: async () => ({goal: null})};
+  }});
+  assert.deepEqual(await client.goal(), {goal: null});
+  assert.equal(getEventListeners(signal, "abort").length, 0);
+  t.mock.timers.tick(35_000); await settle();
+  assert.equal(aborts.mock.callCount(), 0);
 });
 
 

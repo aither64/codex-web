@@ -1129,7 +1129,7 @@ func (c *Client) requestWithAdmission(ctx context.Context, method string, params
 	}()
 	if c.options.ObserverOnly {
 		switch method {
-		case "project/read", "thread/read", "thread/turns/list", "thread/items/list", "thread/list", "thread/loaded/list", "thread/queue/list":
+		case "project/read", "thread/read", "thread/turns/list", "thread/items/list", "thread/list", "thread/loaded/list", "thread/queue/list", "thread/goal/get":
 		default:
 			return errors.New("observer client cannot mutate or answer a thread")
 		}
@@ -5985,7 +5985,7 @@ func (c *Client) Interrupt(ctx context.Context, threadID string) error {
 		return err
 	}
 	if turnID == "" {
-		return errors.New("thread has no active turn")
+		return ErrNoActiveTurn
 	}
 	return c.Request(ctx, "turn/interrupt", map[string]any{"threadId": threadID, "turnId": turnID}, nil)
 }

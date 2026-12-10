@@ -141,6 +141,25 @@ class MemoryStorage {
     return {ok: true, status: 200, json: async () => ({})};
   };
   const client = createConversationClient({id: "opaque", basePath: "/shared", fetch: fetchRequest});
+  const goalRead = new AbortController();
+  await client.goal({signal: goalRead.signal});
+  const goalChange = {action: "edit", expectedGoal: {threadId: "trusted", objective: "Prior"}, objective: "Amended", tokenBudget: null};
+  await client.mutateGoal(goalChange, {signal: goalRead.signal});
+  const goalRequests = requests.splice(0);
+  assert.deepEqual(goalRequests.map(({path}) => path), ["/shared/conversations/opaque/goal", "/shared/conversations/opaque/goal"]);
+  assert.equal(goalRequests[0].options.method, undefined);
+  assert.equal(goalRequests[1].options.method, "POST");
+  assert.deepEqual(JSON.parse(goalRequests[1].options.body), goalChange);
+  goalRead.abort();
+  assert(goalRequests.every(({options}) => options.signal.aborted));
+  let stopAttempts = 0;
+  const partialStop = {goalPaused: true, interrupted: false, idle: false, interruptError: "unconfirmed"};
+  const stopClient = createConversationClient({id: "opaque", fetch: async () => {
+    ++stopAttempts;
+    return {ok: false, status: 503, json: async () => ({code: "stop_incomplete", error: "Stop is incomplete", stop: partialStop})};
+  }});
+  await assert.rejects(stopClient.interrupt(), error => error.code === "stop_incomplete" && error.stop === partialStop);
+  assert.equal(stopAttempts, 1, "uncertain Stop must never replay");
   const providerRead = new AbortController();
   await client.provider({signal: providerRead.signal});
   const providerRequest = requests.pop();
