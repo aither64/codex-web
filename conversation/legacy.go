@@ -69,11 +69,12 @@ type ResolveRequest struct {
 // that mutates the same conversation. Release is called after the operation,
 // including an event stream.
 type Target struct {
-	GoalRead    backend.GoalReader
-	GoalWrite   backend.GoalWriter
-	Stop        backend.Stopper
-	Attachments AttachmentProvider
-	Client      Client
+	GoalRead        backend.GoalReader
+	GoalWrite       backend.GoalWriter
+	Stop            backend.Stopper
+	CurrentSettings func(context.Context) (codex.ThreadSettings, error)
+	Attachments     AttachmentProvider
+	Client          Client
 	// ModelCatalog optionally resolves models for this trusted conversation's
 	// provider. Both the picker and settings validation use the same catalog.
 	ModelCatalog        func(context.Context) ([]codex.Model, error)

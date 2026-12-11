@@ -1,0 +1,139 @@
+package codex
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+)
+
+func TestManualDaybreakSend(t *testing.T) {
+	socket := serveUnixWebsocket(t, func(conn *websocket.Conn) error {
+		if err := handshake(conn); err != nil {
+			return err
+		}
+		for _, method := range []string{"thread/resume", "thread/turns/list", "model/list", "turn/start"} {
+			req, err := readObject(conn)
+			if err != nil {
+				return err
+			}
+			if req["method"] != method {
+				return fmt.Errorf("got %v, want %s", req["method"], method)
+			}
+			params := req["params"].(map[string]any)
+			var result any
+			switch method {
+			case "thread/resume":
+				result = map[string]any{"thread": map[string]any{"id": "worker", "model": "selected", "reasoningEffort": "xhigh", "modelProvider": "subscription", "daybreakEnabled": true}}
+			case "thread/turns/list":
+				result = map[string]any{"data": []any{}}
+			case "model/list":
+				if params["modelProvider"] != "subscription" {
+					return fmt.Errorf("unexpected discovery provider: %v", params)
+				}
+				result = map[string]any{"data": []any{map[string]any{"model": "selected", "availableAccessPrograms": map[string]any{"cyber": []string{"standard", "daybreakRed"}, "daybreakAvailability": "available"}}}}
+			case "turn/start":
+				if params["cyberAccessProgram"] != "daybreakRed" || params["model"] != "selected" || params["effort"] != "xhigh" {
+					return fmt.Errorf("wrong worker selection: %v", params)
+				}
+				result = map[string]any{"turn": map[string]any{"id": "turn-1"}}
+			}
+			if err := writeObject(conn, map[string]any{"id": req["id"], "result": result}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	client := newTestClient(socket)
+	client.options.ManageDaybreak = true
+	defer client.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	receipt, err := client.Send(ctx, "worker", "Summarize this README.", "manual-id", "")
+	if err != nil || receipt.TurnID != "turn-1" {
+		t.Fatalf("send: %+v, %v", receipt, err)
+	}
+}
+
+func TestDaybreakDiscovery(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		enabled            bool
+		programs           []string
+		availability, want string
+		reject             bool
+	}{
+		{"prefer blue", true, []string{"daybreakRed", "daybreakBlue"}, "available", "daybreakBlue", false},
+		{"explicit standard", false, []string{"standard", "daybreakBlue"}, "available", "standard", false},
+		{"daybreak only", false, []string{"daybreakRed"}, "available", "", true},
+		{"unenrolled", true, []string{"daybreakBlue"}, "enrollmentRequired", "", true},
+		{"no metadata", true, nil, "", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			model := Model{Model: "selected"}
+			if tc.programs != nil {
+				model.AvailableAccessPrograms = &ModelAccessPrograms{Cyber: tc.programs, DaybreakAvailability: tc.availability}
+			}
+			got, err := selectTurnProgram([]Model{model}, "selected", tc.enabled)
+			if got != tc.want || (err != nil) != tc.reject {
+				t.Fatalf("got %q, %v", got, err)
+			}
+		})
+	}
+}
+
+func TestManualDaybreakSaveAndQueue(t *testing.T) {
+	enabled := false
+	socket := serveUnixWebsocket(t, func(conn *websocket.Conn) error {
+		if err := handshake(conn); err != nil {
+			return err
+		}
+		for {
+			req, err := readObject(conn)
+			if err != nil {
+				return nil
+			}
+			params := req["params"].(map[string]any)
+			thread := map[string]any{"id": "worker", "cwd": "/work", "model": "selected", "reasoningEffort": "high", "modelProvider": "openai", "daybreakEnabled": enabled}
+			var result any
+			switch method := req["method"]; method {
+			case "thread/read":
+				result = map[string]any{"thread": thread}
+			case "thread/turns/list":
+				result = map[string]any{"data": []any{}}
+			case "thread/queue/list":
+				result = map[string]any{"data": []any{}}
+			case "model/list":
+				result = map[string]any{"data": []any{map[string]any{"model": "selected", "availableAccessPrograms": map[string]any{"cyber": []string{"standard", "daybreakBlue"}}}}}
+			case "thread/metadata/update":
+				if len(params) != 2 || params["threadId"] != "worker" || params["daybreakEnabled"] != true {
+					return fmt.Errorf("wrong preference update: %v", params)
+				}
+				enabled = true
+				thread["daybreakEnabled"] = true
+				result = map[string]any{"thread": thread}
+			default:
+				return fmt.Errorf("unexpected request %s", method)
+			}
+			if err := writeObject(conn, map[string]any{"id": req["id"], "result": result}); err != nil {
+				return err
+			}
+		}
+	})
+	client := newTestClient(socket)
+	client.options.ManageDaybreak = true
+	defer client.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	on := true
+	saved, err := client.UpdateThreadSettings(ctx, "worker", ThreadSettingsUpdate{DaybreakEnabled: &on})
+	if err != nil || saved.Daybreak != "on" || saved.Model != "selected" || saved.ReasoningEffort != "high" {
+		t.Fatalf("save: %+v, %v", saved, err)
+	}
+	if _, err := client.Queue(ctx, "worker", "Review documentation", "queue-id"); err == nil || !strings.Contains(err.Error(), "queued messages cannot select Daybreak") {
+		t.Fatalf("queue: %v", err)
+	}
+}

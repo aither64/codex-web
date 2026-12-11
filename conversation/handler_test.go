@@ -24,6 +24,7 @@ type fakeClient struct {
 	verifiedCwd    string
 	sentThread     string
 	sentText       string
+	queueErr       error
 	sendErr        error
 	verifyErr      error
 	retryChecked   bool
@@ -282,7 +283,7 @@ func (client *fakeClient) AcknowledgeSends(
 func (client *fakeClient) Queue(
 	context.Context, string, string, string,
 ) (codex.QueueEntry, error) {
-	return codex.QueueEntry{}, nil
+	return codex.QueueEntry{}, client.queueErr
 }
 func (client *fakeClient) DeleteQueueEntry(_ context.Context, _, id string) error {
 	client.deletedQueueID = id
@@ -709,6 +710,22 @@ func TestHandlerRoutesCompleteConversationSurface(t *testing.T) {
 				t.Fatal("operation bypassed target verification")
 			}
 		})
+	}
+}
+
+func TestDaybreakQueueRefusalIdentifiesUnsubmittedInput(t *testing.T) {
+	handler, client, _, _, _ := newTestHandler(t, Capabilities{Queue: true})
+	client.queueErr = codex.ErrDaybreakQueue
+	request := httptest.NewRequest(http.MethodPost, "/codex/conversations/opaque/queue", strings.NewReader(`{"message":"hello","clientUserMessageId":"1a0e3d66-f923-4c79-bde5-c25c1edfd02b"}`))
+	request.Header.Set("Origin", "https://workspace.example.test")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	var body struct {
+		Code, ClientUserMessageID string
+		NotQueued                 bool
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil || response.Code != http.StatusConflict || !body.NotQueued || body.Code != "daybreak_queue_unavailable" || body.ClientUserMessageID != "1a0e3d66-f923-4c79-bde5-c25c1edfd02b" {
+		t.Fatalf("refusal: %d %s", response.Code, response.Body)
 	}
 }
 

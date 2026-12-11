@@ -707,6 +707,25 @@ func (handler *Handler) queue(response http.ResponseWriter, request *http.Reques
 		Message: message, ClientUserMessageID: body.ClientUserMessageID,
 	})
 	if err != nil {
+		var legacy *legacyQueueError
+		if errors.As(err, &legacy) && !legacy.observation && daybreakQueueRefused(legacy.err) {
+			if len(body.AttachmentIDs) > 0 {
+				release, ok := target.Attachments.(RefusedQueueAttachments)
+				if !ok {
+					handler.serverError(response, request, errors.New("attachment store cannot release a refused queue submission"))
+					return
+				}
+				if releaseErr := release.ReleaseRefusedQueue(request.Context(), body.ClientUserMessageID, message); releaseErr != nil {
+					handler.serverError(response, request, releaseErr)
+					return
+				}
+			}
+			writeJSON(response, http.StatusConflict, map[string]any{
+				"error": "Daybreak is on. Send this message directly when the worker is idle.",
+				"code":  "daybreak_queue_unavailable", "notQueued": true, "clientUserMessageId": body.ClientUserMessageID,
+			})
+			return
+		}
 		handler.queueError(response, request, err)
 		return
 	}
@@ -795,6 +814,10 @@ func (handler *Handler) startQueue(response http.ResponseWriter, request *http.R
 		return
 	}
 	if err := target.Operations.QueueWrite.Start(request.Context(), target.Identity, body.QueuedSubmissionID); err != nil {
+		if daybreakQueueRefused(err) {
+			writeError(response, http.StatusConflict, "Disable Daybreak before starting a queued message.")
+			return
+		}
 		handler.serverError(response, request, err)
 		return
 	}
@@ -802,6 +825,15 @@ func (handler *Handler) startQueue(response http.ResponseWriter, request *http.R
 }
 
 func (handler *Handler) settings(response http.ResponseWriter, request *http.Request, target BackendTarget) {
+	if request.Method == http.MethodGet && target.Capabilities.Settings && target.CurrentSettings != nil {
+		settings, err := target.CurrentSettings(request.Context())
+		if err != nil {
+			handler.serverError(response, request, err)
+			return
+		}
+		writeJSON(response, http.StatusOK, settings)
+		return
+	}
 	if (request.Method != http.MethodPost && request.Method != http.MethodPatch) ||
 		!target.Capabilities.Settings {
 		handler.rejectOperation(response, request)
@@ -821,7 +853,11 @@ func (handler *Handler) settings(response http.ResponseWriter, request *http.Req
 			*value = &trimmed
 		}
 	}
-	if update.Model == nil && update.ReasoningEffort == nil && update.CollaborationMode == nil {
+	if update.DaybreakEnabled != nil && target.CurrentSettings == nil {
+		handler.rejectOperation(response, request)
+		return
+	}
+	if update.DaybreakEnabled == nil && update.Model == nil && update.ReasoningEffort == nil && update.CollaborationMode == nil {
 		writeError(response, http.StatusBadRequest, "no Codex setting was selected")
 		return
 	}

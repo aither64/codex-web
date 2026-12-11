@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -198,5 +197,5 @@ func TestPinnedCodexGoalCallback(t *testing.T) {
 	if err = client.Request(ctx, "thread/goal/get", map[string]any{"threadId": thread}, &paused); err != nil || paused.Goal.Status != "paused" {
 		t.Fatalf("stopped goal=%+v err=%v", paused, err)
 	}
-	t.Log("native callback amended active objective with counters retained; pause-before-interrupt left one interrupted turn and a paused goal; version=" + strconv.Quote("0.174.0"))
+	t.Log("native callback amended active objective with counters retained; pause-before-interrupt left one interrupted turn and a paused goal")
 }

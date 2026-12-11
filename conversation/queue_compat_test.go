@@ -45,6 +45,14 @@ func (provider queueFailureAttachments) ObserveQueue(_ context.Context, entries 
 	return provider.err
 }
 
+func (provider queueFailureAttachments) ReleaseRefusedQueue(_ context.Context, attempt, wire string) error {
+	*provider.order = append(*provider.order, "release")
+	if attempt != "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" || wire != "later" {
+		return errors.New("wrong attachment binding")
+	}
+	return provider.err
+}
+
 func TestLegacyQueueErrorStagePreservesHTTPContract(t *testing.T) {
 	for _, fixture := range []struct {
 		name                string
@@ -52,6 +60,8 @@ func TestLegacyQueueErrorStagePreservesHTTPContract(t *testing.T) {
 		status              int
 		message             string
 	}{
+		{"daybreak before native admission", codex.ErrDaybreakQueue, nil, 409, "Daybreak is on. Send this message directly when the worker is idle."},
+		{"daybreak attachment release fails", codex.ErrDaybreakQueue, errors.New("release failed"), 503, "Codex service is unavailable"},
 		{"native", errors.New("private native failure"), nil, 503, "Codex service is unavailable"},
 		{"native typed upload", fmt.Errorf("native cause: %w", &UploadError{Status: 400, Message: "private native upload failure"}), nil, 503, "Codex service is unavailable"},
 		{"observation", nil, errors.New("private filesystem failure"), 500, "file operation failed; retry shortly"},
@@ -69,7 +79,7 @@ func TestLegacyQueueErrorStagePreservesHTTPContract(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			request := httptest.NewRequest(http.MethodPost, "/codex/conversations/opaque/queue", strings.NewReader(`{"message":"later","clientUserMessageId":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"}`))
+			request := httptest.NewRequest(http.MethodPost, "/codex/conversations/opaque/queue", strings.NewReader(`{"message":"later","attachmentIds":["bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"],"clientUserMessageId":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"}`))
 			request.Header.Set("Origin", "https://portal.test")
 			response := httptest.NewRecorder()
 			handler.ServeHTTP(response, request)
@@ -77,6 +87,9 @@ func TestLegacyQueueErrorStagePreservesHTTPContract(t *testing.T) {
 				t.Fatalf("status=%d, want=%d: %s", response.Code, fixture.status, response.Body.String())
 			}
 			wantOrder := []string{"prepare", "native"}
+			if fixture.native == codex.ErrDaybreakQueue {
+				wantOrder = append(wantOrder, "release")
+			}
 			if fixture.native == nil {
 				wantOrder = append(wantOrder, "observe")
 			}
@@ -87,6 +100,16 @@ func TestLegacyQueueErrorStagePreservesHTTPContract(t *testing.T) {
 				var entry codex.QueueEntry
 				if err := json.Unmarshal(response.Body.Bytes(), &entry); err != nil || entry.ID != "accepted-entry" || entry.Text != "observed native entry" {
 					t.Fatalf("original native queue observation was not projected: %+v %v", entry, err)
+				}
+				return
+			}
+			if fixture.native == codex.ErrDaybreakQueue {
+				var body struct {
+					Error     string
+					NotQueued bool
+				}
+				if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil || body.Error != fixture.message || body.NotQueued != (fixture.observation == nil) {
+					t.Fatalf("refusal body: %s", response.Body)
 				}
 				return
 			}

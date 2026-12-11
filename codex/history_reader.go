@@ -148,7 +148,7 @@ func (c *Client) readRecentThread(ctx context.Context, threadID string) (Transcr
 	if meta.Thread == nil || stringValue(meta.Thread["id"]) != threadID {
 		return Transcript{}, errors.New("history returned the wrong thread")
 	}
-	result := Transcript{ThreadID: threadID, Status: statusValue(meta.Thread["status"]), Model: stringValue(meta.Thread["model"]), ReasoningEffort: stringValue(meta.Thread["reasoningEffort"]), CollaborationMode: "default", Entries: []TranscriptEntry{}}
+	result := Transcript{Daybreak: daybreakChoice(meta.Thread["daybreakEnabled"]), ThreadID: threadID, Status: statusValue(meta.Thread["status"]), Model: stringValue(meta.Thread["model"]), ReasoningEffort: stringValue(meta.Thread["reasoningEffort"]), CollaborationMode: "default", Entries: []TranscriptEntry{}}
 	var turns struct {
 		Data *[]map[string]any `json:"data"`
 	}

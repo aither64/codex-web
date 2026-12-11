@@ -372,6 +372,7 @@ client_requests.extend([
     request("thread/settings/update", {"threadId": "thread-1",
         "sandboxPolicy": {"type": "dangerFullAccess"}, "approvalPolicy": "never"}),
 ])
+client_requests.append(request("thread/metadata/update", {"threadId": "thread-1", "daybreakEnabled": True}))
 implemented_calls = Counter(call_pattern.findall(client_source))
 covered_calls = Counter(message["method"] for message in client_requests)
 if implemented_calls != covered_calls:
@@ -383,6 +384,14 @@ if COVERAGE_ONLY:
     raise SystemExit(0)
 for message in client_requests:
     validate("ClientRequest.json", message, f"client request {message['method']}")
+
+require_root_property("v2/TurnStartParams.json", "cyberAccessProgram", "manual Daybreak selection")
+require_root_property("v2/ThreadStartParams.json", "daybreakEnabled", "persistent Daybreak preference")
+require_declared_property("v2/ModelListResponse.json", "Model", "availableAccessPrograms", "provider access program discovery")
+require_declared_property("v2/ThreadReadResponse.json", "Thread", "daybreakEnabled", "worker Daybreak setting")
+require_root_property("v2/ThreadMetadataUpdateParams.json", "daybreakEnabled", "persistent Daybreak preference")
+for program in ("daybreakBlue", "daybreakRed", "standard"):
+    validate("v2/TurnStartParams.json", {"threadId": "thread-1", "input": text_input, "cyberAccessProgram": program}, "manual program")
 
 # These are option variants of the same outgoing call site, not new call sites.
 for params in (

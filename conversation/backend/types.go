@@ -65,6 +65,7 @@ type ProviderQuota struct {
 
 // Transcript is a conversation presentation value.
 type Transcript struct {
+	Daybreak          string            `json:"daybreak,omitempty"`
 	InputDelivery     bool              `json:"inputDelivery,omitempty"`
 	ThreadID          string            `json:"threadId"`
 	Status            string            `json:"status"`
@@ -244,7 +245,13 @@ type SendAcknowledgement struct {
 }
 
 // Model is a conversation presentation value.
+type ModelAccessPrograms struct {
+	Cyber                []string `json:"cyber"`
+	DaybreakAvailability string   `json:"daybreakAvailability"`
+}
+
 type Model struct {
+	AvailableAccessPrograms   *ModelAccessPrograms    `json:"availableAccessPrograms,omitempty"`
 	ID                        string                  `json:"id"`
 	Model                     string                  `json:"model"`
 	DisplayName               string                  `json:"displayName"`
@@ -268,6 +275,7 @@ type CollaborationMode struct {
 
 // Settings is a conversation presentation value.
 type Settings struct {
+	Daybreak          string       `json:"daybreak,omitempty"`
 	Model             string       `json:"model,omitempty"`
 	ModelProvider     string       `json:"modelProvider,omitempty"`
 	ReasoningEffort   string       `json:"reasoningEffort,omitempty"`
@@ -294,6 +302,7 @@ type ThreadMCPServer struct {
 
 // SettingsUpdate is a conversation presentation value.
 type SettingsUpdate struct {
+	DaybreakEnabled   *bool   `json:"daybreakEnabled,omitempty"`
 	Model             *string `json:"model,omitempty"`
 	ReasoningEffort   *string `json:"reasoningEffort,omitempty"`
 	CollaborationMode *string `json:"collaborationMode,omitempty"`

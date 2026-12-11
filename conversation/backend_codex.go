@@ -19,6 +19,8 @@ type legacyQueueError struct {
 	observation bool
 }
 
+func daybreakQueueRefused(err error) bool { return errors.Is(err, codex.ErrDaybreakQueue) }
+
 func (err *legacyQueueError) Error() string { return err.err.Error() }
 func (err *legacyQueueError) Unwrap() error { return err.err }
 
@@ -69,6 +71,12 @@ func adaptLegacyTarget(target Target) BackendTarget {
 	}
 	if target.Activity != nil {
 		result.Operations.Activity = adapter
+	}
+	if target.CurrentSettings != nil {
+		result.CurrentSettings = func(ctx context.Context) (backend.Settings, error) {
+			settings, err := target.CurrentSettings(ctx)
+			return projectThreadSettings(settings), err
+		}
 	}
 	if target.ModelCatalog != nil {
 		result.ModelCatalog = func(ctx context.Context) ([]backend.Model, error) {
@@ -206,7 +214,7 @@ func (adapter *legacyBackend) Modes(ctx context.Context, _ backend.Identity) ([]
 	return projectList(values, projectCollaborationMode), err
 }
 func (adapter *legacyBackend) Update(ctx context.Context, id backend.Identity, update backend.SettingsUpdate) (backend.Settings, error) {
-	value, err := adapter.target.Client.UpdateThreadSettings(ctx, id.ConversationID, codex.ThreadSettingsUpdate{Model: update.Model, ReasoningEffort: update.ReasoningEffort, CollaborationMode: update.CollaborationMode})
+	value, err := adapter.target.Client.UpdateThreadSettings(ctx, id.ConversationID, codex.ThreadSettingsUpdate{DaybreakEnabled: update.DaybreakEnabled, Model: update.Model, ReasoningEffort: update.ReasoningEffort, CollaborationMode: update.CollaborationMode})
 	return projectThreadSettings(value), err
 }
 func (adapter *legacyBackend) Respond(ctx context.Context, id backend.Identity, response backend.PromptResponse) error {
