@@ -5,6 +5,7 @@ package backend
 // selection/binding, authoritative model/effort and inheritance source defaults.
 // Empty model/effort mean unknown, never permission to apply a provider default.
 type WorkerProviderState struct {
+	Daybreak          string           `json:"daybreak,omitempty"`
 	Revision          string           `json:"revision"`
 	ProviderID        string           `json:"providerId"`
 	Inherited         bool             `json:"inherited"`
