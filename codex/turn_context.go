@@ -16,16 +16,17 @@ import (
 // only to trusted Go callers. It does not prove provider, instructions or MCP
 // authority and never exposes arbitrary context or developer instruction text.
 type TurnContext struct {
-	ThreadID          string
-	TurnID            string
-	Cwd               string
-	Model             string
-	ReasoningEffort   string
-	CollaborationMode string
-	ApprovalPolicy    json.RawMessage
-	SandboxPolicy     json.RawMessage
-	ApprovalsReviewer string
-	PermissionProfile json.RawMessage
+	ThreadID           string
+	TurnID             string
+	Cwd                string
+	Model              string
+	ReasoningEffort    string
+	CollaborationMode  string
+	ApprovalPolicy     json.RawMessage
+	SandboxPolicy      json.RawMessage
+	ApprovalsReviewer  string
+	PermissionProfile  json.RawMessage
+	CyberAccessProgram string `json:",omitempty"`
 }
 
 func (c *Client) ReadTurnContext(ctx context.Context, threadID, turnID string) (TurnContext, error) {
@@ -138,8 +139,9 @@ func projectTurnContext(raw json.RawMessage, threadID, turnID, cwd, cliVersion s
 		Sandbox  json.RawMessage `json:"sandbox_policy"`
 		Reviewer string          `json:"approvals_reviewer"`
 		Profile  json.RawMessage `json:"permission_profile"`
+		Program  string          `json:"cyber_access_program"`
 	}
-	if json.Unmarshal(raw, &payload) != nil || payload.Cwd != cwd || payload.Model == "" || len(payload.Model) > 4096 ||
+	if json.Unmarshal(raw, &payload) != nil || !slices.Contains([]string{"", "standard", "daybreak_blue", "daybreak_red"}, payload.Program) || payload.Cwd != cwd || payload.Model == "" || len(payload.Model) > 4096 ||
 		!slices.Contains([]string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}, payload.Effort) ||
 		!slices.Contains([]string{"user", "auto_review", "guardian_subagent"}, payload.Reviewer) {
 		return TurnContext{}, errors.New("incomplete or unsupported native turn context")
@@ -147,7 +149,7 @@ func projectTurnContext(raw json.RawMessage, threadID, turnID, cwd, cliVersion s
 	var mode struct {
 		Mode string `json:"mode"`
 	}
-	if len(payload.Mode) == 0 && cliVersion == "0.174.0" {
+	if len(payload.Mode) == 0 && (cliVersion == "0.174.0" || cliVersion == "0.175.0") {
 		// Native 0.174 persists a mode only for Plan or after an earlier
 		// explicit mode (StepSettings::active_collaboration_mode). Omission
 		// therefore means Default; older and unknown formats remain strict.
@@ -168,7 +170,7 @@ func projectTurnContext(raw json.RawMessage, threadID, turnID, cwd, cliVersion s
 		return TurnContext{}, err
 	}
 
-	return TurnContext{ThreadID: threadID, TurnID: turnID, Cwd: cwd, Model: payload.Model, ReasoningEffort: payload.Effort, CollaborationMode: mode.Mode, ApprovalPolicy: approval, SandboxPolicy: sandbox, ApprovalsReviewer: payload.Reviewer, PermissionProfile: profile}, nil
+	return TurnContext{ThreadID: threadID, TurnID: turnID, Cwd: cwd, Model: payload.Model, ReasoningEffort: payload.Effort, CollaborationMode: mode.Mode, ApprovalPolicy: approval, SandboxPolicy: sandbox, ApprovalsReviewer: payload.Reviewer, PermissionProfile: profile, CyberAccessProgram: payload.Program}, nil
 }
 
 func validatedNativeApproval(raw json.RawMessage) (json.RawMessage, error) {

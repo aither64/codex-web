@@ -109,6 +109,9 @@ export function transcriptEntryVisible(entry, filter = "all") {
 // This is display text, never a delivery decision or an instruction to clear
 // receipts. Only an explicit server refusal establishes a definitely unsent input.
 export function submissionFailurePresentation(error) {
+  if (error?.code === "daybreak_queue_unavailable" && error?.notQueued === true) {
+    return {message: "Daybreak is on. Send this message directly when the worker is idle.", uncertain: false};
+  }
   const uncertain = error?.notSent !== true;
   const knownDelivery = ["message_not_sent", "message_delivery_unknown"].includes(error?.code);
   const detail = !knownDelivery && typeof error?.message === "string" ? error.message.trim().slice(0, 512) : "";
@@ -341,11 +344,13 @@ export function createConversationClient(options) {
         queuedSubmissionId: validateOpaquePathSegment(queuedSubmissionId, "queued message id"),
       }),
     }),
-    settings: (model, reasoningEffort, collaborationMode) => {
+    currentSettings: (options) => read("settings", options),
+    settings: (model, reasoningEffort, collaborationMode, daybreakEnabled) => {
       const body = {};
       if (model !== undefined) body.model = model;
       if (reasoningEffort !== undefined) body.reasoningEffort = reasoningEffort;
       if (collaborationMode !== undefined) body.collaborationMode = collaborationMode;
+      if (daybreakEnabled !== undefined) body.daybreakEnabled = daybreakEnabled;
       return request("settings", {method: "POST", body: JSON.stringify(body)});
     },
     interrupt: () => request("interrupt", {method: "POST", body: "{}"}),
@@ -890,7 +895,16 @@ export function createDurableSender(options) {
       save(store, attempt);
     }
     if (kind === "queue") {
-      const entry = await options.client.queueMessage(attempt.message, attempt.id, attempt.attachmentIds || []);
+      let entry;
+      try {
+        entry = await options.client.queueMessage(attempt.message, attempt.id, attempt.attachmentIds || []);
+      } catch (error) {
+        if (error?.status === 409 && error.code === "daybreak_queue_unavailable" &&
+            error.notQueued === true && error.clientUserMessageId === attempt.id && !store.remove(attempt.id)) {
+          throw new Error("Durable browser storage could not clear the refused queue operation");
+        }
+        throw error;
+      }
       if (!store.remove(attempt.id)) {
         throw new Error("Durable browser storage did not clear the queued operation");
       }

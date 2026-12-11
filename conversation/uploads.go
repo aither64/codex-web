@@ -17,6 +17,12 @@ import (
 	"github.com/aither64/codex-web/codex"
 )
 
+// RefusedQueueAttachments releases the exact prepared file binding once the
+// native queue proves non-submission. A cleanup error retains the original ID.
+type RefusedQueueAttachments interface {
+	ReleaseRefusedQueue(ctx context.Context, attempt, wire string) error
+}
+
 // AttachmentProvider is optional. The application resolves uploaded IDs within
 // the trusted conversation and durably freezes the generated prompt before any
 // App Server submission. Its observations must preserve Text and receipt digests.

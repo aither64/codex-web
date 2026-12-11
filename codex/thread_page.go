@@ -286,7 +286,7 @@ func (c *Client) readThreadPageData(ctx context.Context, threadID, cursor string
 		}
 	}
 	page := TranscriptPage{Transcript: Transcript{ThreadID: threadID, Status: statusValue(thread["status"]),
-		Model: stringValue(thread["model"]), ReasoningEffort: stringValue(thread["reasoningEffort"]), Entries: []TranscriptEntry{}}}
+		Daybreak: daybreakChoice(thread["daybreakEnabled"]), Model: stringValue(thread["model"]), ReasoningEffort: stringValue(thread["reasoningEffort"]), Entries: []TranscriptEntry{}}}
 	if page.Status == "" {
 		return TranscriptPage{}, errors.New("thread/read returned invalid status")
 	}

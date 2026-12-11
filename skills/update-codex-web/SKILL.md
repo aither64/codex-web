@@ -87,6 +87,10 @@ match 0.172 exactly. The helper verifies both hashes, reuses
 `codex/ephemeral_luna_models_0172.json` without rewriting it, and writes separate
 0.174 provenance. Content equality does not identify the native release.
 
+For `--version 0.175.0`, the catalog bytes also match 0.172. Use source
+commit `e238de1bcd1053af0d24da373a37391f5dd4df63` and the separate
+`TestPromptedEphemeral0175ProtocolIntegration` selector.
+
 For `--version 0.163.0`, the helper regenerates the strict catalogs and their
 original provenance. For `--version 0.164.0`, it verifies that both generated
 catalogs match the existing canonical resources, then writes separate prompted

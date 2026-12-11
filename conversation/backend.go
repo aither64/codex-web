@@ -51,6 +51,7 @@ func (fn BackendResolverFunc) ResolveBackend(ctx context.Context, request Resolv
 // lock: neither may wait for native execution. Its provider owns fresh effect
 // admission later. This exception grants local storage authority only.
 type BackendTarget struct {
+	CurrentSettings func(context.Context) (backend.Settings, error)
 	// Set only by the legacy constructor for its historical attachment-free
 	// queue reconciliation no-op. It never advertises native completion support.
 	legacyQueueReconcile bool

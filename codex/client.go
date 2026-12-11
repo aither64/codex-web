@@ -188,6 +188,7 @@ type Option struct {
 }
 
 type Transcript struct {
+	Daybreak          string            `json:"daybreak,omitempty"`
 	ThreadID          string            `json:"threadId"`
 	Status            string            `json:"status"`
 	LatestTurnID      string            `json:"latestTurnId,omitempty"`
@@ -459,7 +460,8 @@ type SendAcknowledgement struct {
 }
 
 type ThreadSettings struct {
-	Model string `json:"model,omitempty"`
+	Daybreak string `json:"daybreak,omitempty"`
+	Model    string `json:"model,omitempty"`
 	// ModelProvider is a lifecycle override, not a thread/settings/update field.
 	ModelProvider     string       `json:"modelProvider,omitempty"`
 	ReasoningEffort   string       `json:"reasoningEffort,omitempty"`
@@ -514,6 +516,7 @@ func (c *Client) ReadProject(ctx context.Context, projectID string) (ProjectMeta
 }
 
 type ThreadSettingsUpdate struct {
+	DaybreakEnabled   *bool   `json:"daybreakEnabled,omitempty"`
 	Model             *string `json:"model,omitempty"`
 	ReasoningEffort   *string `json:"reasoningEffort,omitempty"`
 	CollaborationMode *string `json:"collaborationMode,omitempty"`
@@ -522,18 +525,22 @@ type ThreadSettingsUpdate struct {
 // ThreadMetadata is the App Server identity and persistence metadata used by
 // applications that own thread recovery and archival policy.
 type ThreadMetadata struct {
-	ID           string            `json:"id"`
-	Cwd          string            `json:"cwd"`
-	ProjectID    *string           `json:"projectId"`
-	ForkedFromID string            `json:"forkedFromId"`
-	Source       any               `json:"source"`
-	UpdatedAt    int64             `json:"updatedAt"`
-	Path         *string           `json:"path"`
-	Preview      string            `json:"preview"`
-	Ephemeral    *bool             `json:"ephemeral"`
-	HistoryMode  string            `json:"historyMode"`
-	Status       map[string]any    `json:"status"`
-	Turns        *[]map[string]any `json:"turns"`
+	DaybreakEnabled *bool             `json:"daybreakEnabled,omitempty"`
+	Model           string            `json:"model,omitempty"`
+	ModelProvider   string            `json:"modelProvider,omitempty"`
+	ReasoningEffort string            `json:"reasoningEffort,omitempty"`
+	ID              string            `json:"id"`
+	Cwd             string            `json:"cwd"`
+	ProjectID       *string           `json:"projectId"`
+	ForkedFromID    string            `json:"forkedFromId"`
+	Source          any               `json:"source"`
+	UpdatedAt       int64             `json:"updatedAt"`
+	Path            *string           `json:"path"`
+	Preview         string            `json:"preview"`
+	Ephemeral       *bool             `json:"ephemeral"`
+	HistoryMode     string            `json:"historyMode"`
+	Status          map[string]any    `json:"status"`
+	Turns           *[]map[string]any `json:"turns"`
 }
 
 type ThreadListOptions struct {
@@ -642,14 +649,15 @@ type queueDeletionAttempt struct {
 }
 
 type sendAttempt struct {
-	admissionID   string       // SQLite-only claim; legacy snapshots retain schema 3.
-	Digest        string       `json:"digest"`
-	State         string       `json:"state"`
-	Context       string       `json:"context,omitempty"`
-	OptionsDigest string       `json:"optionsDigest,omitempty"`
-	Options       *TurnOptions `json:"options,omitempty"`
-	Steered       bool         `json:"steered"`
-	TurnID        string       `json:"turnId,omitempty"`
+	Selection     *turnProgramSelection `json:"turnProgramSelection,omitempty"`
+	admissionID   string                // SQLite-only claim; legacy snapshots retain schema 3.
+	Digest        string                `json:"digest"`
+	State         string                `json:"state"`
+	Context       string                `json:"context,omitempty"`
+	OptionsDigest string                `json:"optionsDigest,omitempty"`
+	Options       *TurnOptions          `json:"options,omitempty"`
+	Steered       bool                  `json:"steered"`
+	TurnID        string                `json:"turnId,omitempty"`
 }
 
 type UnknownSendOutcomeError struct {
@@ -680,6 +688,7 @@ type ReasoningEffortOption struct {
 }
 
 type Model struct {
+	AvailableAccessPrograms   *ModelAccessPrograms    `json:"availableAccessPrograms,omitempty"`
 	ID                        string                  `json:"id"`
 	Model                     string                  `json:"model"`
 	DisplayName               string                  `json:"displayName"`
@@ -745,13 +754,28 @@ func ResolveNewThreadSettings(
 			"reasoning effort %q is not available for %s", effort, selected.DisplayName,
 		)
 	}
-	return ThreadSettings{Model: selected.Model, ReasoningEffort: effort}, nil
+	choice := requested.Daybreak
+	if choice == "" {
+		choice = defaults.Daybreak
+	}
+	if choice != "" {
+		if choice != "on" && choice != "off" {
+			return ThreadSettings{}, errors.New("unknown Daybreak setting")
+		}
+		if _, err := selectTurnProgram([]Model{*selected}, selected.Model, choice == "on"); err != nil {
+			return ThreadSettings{}, err
+		}
+	}
+	return ThreadSettings{Model: selected.Model, ReasoningEffort: effort, Daybreak: choice}, nil
 }
 
 func ResolveForkThreadSettings(
 	models []Model, source ThreadSettings, requested ThreadSettings,
 ) (ThreadSettings, error) {
 	desired := source
+	if requested.Daybreak != "" && requested.Daybreak != source.Daybreak {
+		return ThreadSettings{}, errors.New("change Daybreak on the worker after forking")
+	}
 	if requested.Model != "" {
 		desired.Model = requested.Model
 	}
@@ -790,7 +814,7 @@ func ResolveForkThreadSettings(
 		)
 	}
 	return ThreadSettings{
-		Model: desired.Model, ReasoningEffort: desired.ReasoningEffort,
+		Model: desired.Model, ReasoningEffort: desired.ReasoningEffort, Daybreak: desired.Daybreak,
 	}, nil
 }
 
@@ -873,6 +897,8 @@ type ClientInfo struct {
 }
 
 type ClientOptions struct {
+	// ManageDaybreak honors explicit choices saved on persistent threads.
+	ManageDaybreak bool
 	// DeliveryObserver receives stage timings without input or instruction text.
 	DeliveryObserver func(DeliveryEvent)
 	// HistoryReader optionally isolates history I/O; its owner must close it.
@@ -3080,16 +3106,20 @@ func (c *Client) markSendSubmitting(threadID, clientID string) error {
 }
 
 func (c *Client) claimSendSubmission(threadID, clientID string) (string, error) {
-	return c.claimSendSubmissionIf(threadID, clientID, nil)
+	return c.claimSendSubmissionIf(threadID, clientID, nil, nil)
 }
 
 func (c *Client) claimSendSubmissionExact(threadID, clientID, text, action, optionsDigest string, steered bool) (string, error) {
-	return c.claimSendSubmissionIf(threadID, clientID, func(attempt sendAttempt) bool {
+	return c.claimSelectedSubmission(threadID, clientID, text, action, optionsDigest, steered, nil)
+}
+
+func (c *Client) claimSelectedSubmission(threadID, clientID, text, action, optionsDigest string, steered bool, selection *turnProgramSelection) (string, error) {
+	return c.claimSendSubmissionIf(threadID, clientID, selection, func(attempt sendAttempt) bool {
 		return attempt.Digest == queueTextDigest(text) && attempt.Context == action && effectiveTurnOptionsDigest(attempt.OptionsDigest) == optionsDigest && attempt.Steered == steered
 	})
 }
 
-func (c *Client) claimSendSubmissionIf(threadID, clientID string, matches func(sendAttempt) bool) (string, error) {
+func (c *Client) claimSendSubmissionIf(threadID, clientID string, selection *turnProgramSelection, matches func(sendAttempt) bool) (string, error) {
 	claim := randomActivityNamespace()
 	err := submissionAction(c, attemptScope(threadID, clientID), func() error {
 		attempt, ok := c.sendAttempts[threadID][clientID]
@@ -3102,7 +3132,11 @@ func (c *Client) claimSendSubmissionIf(threadID, clientID string, matches func(s
 		if attempt.State != "prepared" || c.queueAttempts[threadID][clientID] != "" {
 			return errSendAdmissionChanged
 		}
+		if attempt.Selection != nil && (selection == nil || *attempt.Selection != *selection) {
+			return errors.New("the worker settings changed after the original submission was prepared")
+		}
 		previous := attempt
+		attempt.Selection = selection
 		attempt.State, attempt.admissionID = "submitting", claim
 		c.sendAttempts[threadID][clientID] = attempt
 		if err := c.writeQueueLedgerLocked(); err != nil {
@@ -3754,9 +3788,10 @@ func (c *Client) StartThreadWithSettings(
 	}
 	var response struct {
 		Thread struct {
-			ID        string  `json:"id"`
-			Cwd       string  `json:"cwd"`
-			ProjectID *string `json:"projectId"`
+			ID              string  `json:"id"`
+			Cwd             string  `json:"cwd"`
+			ProjectID       *string `json:"projectId"`
+			DaybreakEnabled *bool   `json:"daybreakEnabled"`
 		} `json:"thread"`
 	}
 	config := map[string]any{
@@ -3770,6 +3805,12 @@ func (c *Client) StartThreadWithSettings(
 		return "", err
 	}
 	c.settingsParams(settings, params, config)
+	if settings.Daybreak != "" {
+		if !c.options.ManageDaybreak || (settings.Daybreak != "on" && settings.Daybreak != "off") {
+			return "", errors.New("unsupported Daybreak selection")
+		}
+		params["daybreakEnabled"] = settings.Daybreak == "on"
+	}
 	if settings.ProjectID != "" {
 		params["projectId"] = settings.ProjectID
 	}
@@ -3781,6 +3822,9 @@ func (c *Client) StartThreadWithSettings(
 	}
 	if settings.ProjectID != "" && (response.Thread.ProjectID == nil || *response.Thread.ProjectID != settings.ProjectID) {
 		return "", errors.New("thread/start returned the wrong project ID")
+	}
+	if settings.Daybreak != "" && (response.Thread.DaybreakEnabled == nil || daybreakChoice(*response.Thread.DaybreakEnabled) != settings.Daybreak) {
+		return "", errors.New("Codex did not confirm the requested Daybreak setting")
 	}
 	return response.Thread.ID, nil
 }
@@ -4161,6 +4205,7 @@ func (c *Client) readThreadSettingsMetadata(
 		return threadSettingsMetadata{}, errors.New("thread/read returned no rollout path")
 	}
 	return threadSettingsMetadata{path: path, settings: ThreadSettings{
+		Daybreak:        daybreakChoice(metadata.Thread["daybreakEnabled"]),
 		Model:           model,
 		ReasoningEffort: stringValue(metadata.Thread["reasoningEffort"]),
 	}}, nil
@@ -4228,6 +4273,9 @@ func (c *Client) UpdateThreadSettings(
 	watchTransition := c.watchLock(threadID)
 	watchTransition.Lock()
 	defer watchTransition.Unlock()
+	if update.DaybreakEnabled != nil {
+		return c.updateDaybreak(ctx, threadID, update)
+	}
 	if err := c.resumeThread(ctx, threadID); err != nil {
 		return ThreadSettings{}, fmt.Errorf("subscribe to Codex thread settings: %w", err)
 	}
@@ -4287,6 +4335,7 @@ func (c *Client) UpdateThreadSettings(
 		current.revision,
 		func(actual ThreadSettings) bool {
 			if update.CollaborationMode != nil {
+				actual.Daybreak = desired.Daybreak // Notifications omit persistent thread metadata.
 				return actual == desired
 			}
 			return (update.Model == nil || actual.Model == desired.Model) &&
@@ -4296,6 +4345,7 @@ func (c *Client) UpdateThreadSettings(
 	if err != nil {
 		return ThreadSettings{}, err
 	}
+	updated.settings.Daybreak = current.settings.Daybreak
 	return updated.settings, nil
 }
 
@@ -4361,6 +4411,7 @@ func (c *Client) ReadThread(ctx context.Context, threadID string) (Transcript, e
 		return Transcript{}, errors.New("thread/read returned the wrong thread")
 	}
 	transcript := Transcript{
+		Daybreak:          daybreakChoice(metadata.Thread["daybreakEnabled"]),
 		ThreadID:          threadID,
 		Status:            statusValue(metadata.Thread["status"]),
 		Model:             stringValue(metadata.Thread["model"]),
@@ -4740,6 +4791,10 @@ func (c *Client) HasActiveGoal(ctx context.Context, threadID string) (bool, erro
 
 func (c *Client) resumeThreadWithPolicy(ctx context.Context, threadID string, policy ThreadPolicy, explicit bool) error {
 	var response map[string]any
+	return c.resumeWithPolicyResponse(ctx, threadID, policy, explicit, &response)
+}
+
+func (c *Client) resumeWithPolicyResponse(ctx context.Context, threadID string, policy ThreadPolicy, explicit bool, response any) error {
 	params := c.threadResumeParams(threadID)
 	c.applyThreadPolicy(params, policy, explicit)
 	if policy.MCPServer != nil {
@@ -4747,7 +4802,7 @@ func (c *Client) resumeThreadWithPolicy(ctx context.Context, threadID string, po
 		applyThreadMCP(config, policy)
 		params["config"] = config
 	}
-	return c.resumeApplyingExecutionPolicy(ctx, threadID, params, policy, &response)
+	return c.resumeApplyingExecutionPolicy(ctx, threadID, params, policy, response)
 }
 
 // Warm resumes retain native permissions. Apply settings before resuming a
@@ -4890,6 +4945,9 @@ func (c *Client) QueueWithPolicy(ctx context.Context, threadID, text, clientID s
 		return QueueEntry{}, errors.New(
 			"previous queued message outcome is still unknown; refusing to submit it again",
 		)
+	}
+	if err := c.CheckQueueAccess(ctx, threadID); err != nil {
+		return QueueEntry{}, err
 	}
 	if _, err := c.applyLoadedExecutionPolicy(ctx, threadID, executionPolicyUpdate(threadID, policy)); err != nil {
 		return QueueEntry{}, err
@@ -5270,6 +5328,9 @@ func (c *Client) StartQueueWithPolicy(ctx context.Context, threadID, queuedSubmi
 	if entries[0].ID != queuedSubmissionID {
 		return errors.New("only the first queued message can be started")
 	}
+	if err := c.CheckQueueAccess(ctx, threadID); err != nil {
+		return err
+	}
 	target := &entries[0]
 	if err := c.resumeThreadWithPolicy(ctx, threadID, policy, policy != (ThreadPolicy{})); err != nil {
 		return err
@@ -5493,7 +5554,10 @@ func (c *Client) SendWithOptions(
 	refuseUnwritten := func(err error) (SendReceipt, error) {
 		return c.unwrittenSendOutcome(ctx, threadID, text, clientUserMessageID, actionContext, normalizedOptions.Digest, !attempted, err)
 	}
-	if err := c.resumeThreadWithPolicy(ctx, threadID, normalizedOptions.ThreadPolicy, normalizedOptions.ThreadPolicy != (ThreadPolicy{})); err != nil {
+	var resumed struct {
+		Thread ThreadMetadata `json:"thread"`
+	}
+	if err := c.resumeWithPolicyResponse(ctx, threadID, normalizedOptions.ThreadPolicy, normalizedOptions.ThreadPolicy != (ThreadPolicy{}), &resumed); err != nil {
 		return refuseUnwritten(err)
 	}
 	turnID, err := c.ActiveTurnID(ctx, threadID)
@@ -5503,6 +5567,13 @@ func (c *Client) SendWithOptions(
 	steered := turnID != ""
 	if attempted && attempt.Steered != steered {
 		return refuseUnwritten(errors.New("prepared message no longer matches the thread state"))
+	}
+	var selection *turnProgramSelection
+	if !steered && c.options.ManageDaybreak {
+		selection, err = c.turnProgram(ctx, threadID, resumed.Thread, normalizedOptions.Model, normalizedOptions.ReasoningEffort)
+		if err != nil {
+			return refuseUnwritten(err)
+		}
 	}
 	input := []map[string]any{{"type": "text", "text": text}}
 	if !attempted {
@@ -5517,7 +5588,7 @@ func (c *Client) SendWithOptions(
 	admit := func() error {
 		started := time.Now()
 		var err error
-		admissionClaim, err = c.claimSendSubmissionExact(threadID, clientUserMessageID, text, actionContext, normalizedOptions.Digest, steered)
+		admissionClaim, err = c.claimSelectedSubmission(threadID, clientUserMessageID, text, actionContext, normalizedOptions.Digest, steered, selection)
 		if err != nil {
 			c.observeDelivery(ctx, "admission", started, err)
 			return fmt.Errorf("record message attempt before submission: %w", err)
@@ -5597,6 +5668,7 @@ func (c *Client) SendWithOptions(
 	if additionalContext := normalizedOptions.additionalContextParameter(); additionalContext != nil {
 		params["additionalContext"] = additionalContext
 	}
+	selection.apply(params)
 	err = c.requestWithAdmission(ctx, "turn/start", params, &response, admit)
 	if err != nil {
 		return reconcile(err)
@@ -5766,6 +5838,17 @@ func (c *Client) EnsureInitialMessageWithOptions(
 	}
 	if additionalContext := normalizedOptions.additionalContextParameter(); additionalContext != nil {
 		params["additionalContext"] = additionalContext
+	}
+	if c.options.ManageDaybreak {
+		thread, err := c.ReadThreadMetadata(ctx, threadID, true)
+		if err != nil {
+			return err
+		}
+		selection, err := c.turnProgram(ctx, threadID, thread, normalizedOptions.Model, normalizedOptions.ReasoningEffort)
+		if err != nil {
+			return err
+		}
+		selection.apply(params)
 	}
 	if err := c.Request(ctx, "turn/start", params, nil); err != nil {
 		return err

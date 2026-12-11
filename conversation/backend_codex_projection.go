@@ -9,6 +9,7 @@ import (
 
 func projectTranscript(value codex.Transcript) backend.Transcript {
 	return backend.Transcript{
+		Daybreak:          value.Daybreak,
 		ThreadID:          value.ThreadID,
 		Status:            value.Status,
 		LatestTurnID:      value.LatestTurnID,
@@ -206,6 +207,9 @@ func projectSendAcknowledgement(value codex.SendAcknowledgement) backend.SendAck
 
 func projectModel(value codex.Model) backend.Model {
 	return backend.Model{
+		AvailableAccessPrograms: projectPointer(value.AvailableAccessPrograms, func(v codex.ModelAccessPrograms) backend.ModelAccessPrograms {
+			return backend.ModelAccessPrograms{Cyber: projectList(v.Cyber, func(s string) string { return s }), DaybreakAvailability: v.DaybreakAvailability}
+		}),
 		ID:                        value.ID,
 		Model:                     value.Model,
 		DisplayName:               value.DisplayName,
@@ -232,6 +236,7 @@ func projectCollaborationMode(value codex.CollaborationMode) backend.Collaborati
 
 func projectThreadSettings(value codex.ThreadSettings) backend.Settings {
 	return backend.Settings{
+		Daybreak:          value.Daybreak,
 		Model:             value.Model,
 		ModelProvider:     value.ModelProvider,
 		ReasoningEffort:   value.ReasoningEffort,
@@ -261,6 +266,7 @@ func projectThreadMCPServer(value codex.ThreadMCPServer) backend.ThreadMCPServer
 
 func projectThreadSettingsUpdate(value codex.ThreadSettingsUpdate) backend.SettingsUpdate {
 	return backend.SettingsUpdate{
+		DaybreakEnabled:   projectPointer(value.DaybreakEnabled, func(v bool) bool { return v }),
 		Model:             projectPointer(value.Model, func(v string) string { return v }),
 		ReasoningEffort:   projectPointer(value.ReasoningEffort, func(v string) string { return v }),
 		CollaborationMode: projectPointer(value.CollaborationMode, func(v string) string { return v }),

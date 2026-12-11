@@ -189,6 +189,23 @@ application authority. Callers must keep their shared admission fence across
 the proof and any later capture or dispatch, preserving the original UUID,
 text, action context and options.
 
+### Manual Daybreak selection
+
+Set `ClientOptions.ManageDaybreak` for a client that manages persistent worker
+threads. An application can expose the worker's `ReadThreadSettings` through
+`Target.CurrentSettings`. The settings endpoint returns the current model,
+reasoning effort and saved Daybreak choice on GET. To change only the
+preference, submit `{"daybreakEnabled":true}` or `{"daybreakEnabled":false}`
+to the same endpoint while the worker is idle.
+
+The client reads the saved choice from the thread and resolves it against the
+model catalog for that provider before starting a turn. A new send retains the
+worker's model and effort. Steering continues the active turn. Queue operations
+cannot specify an access program, so a worker with Daybreak enabled requires a
+direct send. Codex stores the preference per thread. An unset preference leaves
+program selection to the provider. Keep the current client when recovering
+unsettled submissions written with an explicit turn selection.
+
 ### Notices for an exact active turn
 
 `ConditionalSteer(ctx, threadID, cwd, expectedTurnID, text,
@@ -293,7 +310,7 @@ including `danger-full-access`, and is validated against supported pinned shapes
 This projection excludes prompts, developer instructions, provider and MCP data;
 it is not an HTTP endpoint or a complete source of authorization.
 
-Codex 0.174.0 omits the collaboration mode for ordinary default-mode turns.
+Codex 0.174.0 and 0.175.0 omit the collaboration mode for ordinary default-mode turns.
 The reader recognizes that omission only when the matching session metadata
 identifies this version. Explicit default and plan modes remain supported;
 missing modes from older or unknown versions and malformed explicit modes refuse.
@@ -1813,6 +1830,12 @@ same immutable `codex/ephemeral_luna_models_0172.json` resource. The fixture
 checks the exact 0.174 source catalog hash and all retained namespace, ownership,
 request and teardown prerequisites. Generate and validate the 0.174 experimental
 schemas and matching config policy before running the native selector.
+
+For the packaged 0.175 executable, run
+`TestPromptedEphemeral0175ProtocolIntegration` with the same catalog and
+the matching 0.175 source and experimental schemas. The fixture checks version
+`codex-cli 0.175.0` and SHA-256
+`27c5550bc39d2f4a424cc5ab9220392c2e54bca4f0ebe56dc06b9fe802e87b59`.
 
 This fixture checks fixed-request defenses, actual tool-schema observation,
 owned final output, native retry progress, terminal retry proof, question

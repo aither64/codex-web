@@ -94,6 +94,22 @@ func TestReadExactTurnContextBeyondDisplayTailAndCancellation(t *testing.T) {
 	}
 }
 
+func TestNativeTurnContextIncludesExplicitDaybreak(t *testing.T) {
+	var record struct{ Payload map[string]any }
+	if err := json.Unmarshal([]byte(nativeContextFixture), &record); err != nil {
+		t.Fatal(err)
+	}
+	record.Payload["cyber_access_program"] = "daybreak_blue"
+	raw, err := json.Marshal(record.Payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	native, err := projectTurnContext(raw, "thread-1", "queued-turn", "/workspace", "0.175.0")
+	if err != nil || native.CyberAccessProgram != "daybreak_blue" {
+		t.Fatalf("program %q: %v", native.CyberAccessProgram, err)
+	}
+}
+
 func TestNativeContextPoliciesValidatePinnedShapes(t *testing.T) {
 	managed := `{"type":"managed","file_system":{"type":"restricted","entries":[{"path":{"type":"special","value":{"kind":"root"}},"access":"read"},{"path":{"type":"path","path":"/workspace"},"access":"write"},{"path":{"type":"special","value":{"kind":"slash_tmp"}},"access":"write"},{"path":{"type":"path","path":"/optional"},"access":"read","missing_path_behavior":"skip"}]},"network":"restricted"}`
 	if _, err := validatedNativePermissionProfile(json.RawMessage(managed)); err != nil {
@@ -132,7 +148,8 @@ func TestReadExactTurnContextNative174DefaultModeOmission(t *testing.T) {
 		{"163 explicit plan", "0.163.0", map[string]any{"mode": "plan"}, true, "plan"},
 		{"163 omitted", "0.163.0", nil, false, ""},
 		{"unknown omitted", "", nil, false, ""},
-		{"future omitted", "0.175.0", nil, false, ""},
+		{"175 omitted", "0.175.0", nil, false, "default"},
+		{"future omitted", "0.176.0", nil, false, ""},
 		{"174 null", "0.174.0", nil, true, ""},
 		{"174 empty", "0.174.0", map[string]any{}, true, ""},
 		{"174 unknown", "0.174.0", map[string]any{"mode": "unknown"}, true, ""},

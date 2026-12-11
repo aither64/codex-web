@@ -475,6 +475,14 @@ class MemoryStorage {
     {message: "later", id: "1a0e3d66-f923-4c79-bde5-c25c1edfd02b", queue: true},
   ]);
 
+  durableClient.queueMessage = async (_, id) => {
+    throw Object.assign(new Error("Daybreak is on"), {status:409, code:"daybreak_queue_unavailable", notQueued:true, clientUserMessageId:id});
+  };
+  await assert.rejects(queueAttempt.queue("draft"), /Daybreak is on/);
+  assert.equal(queueAttempt.pendingQueue(), null);
+  await queueAttempt.send("draft");
+  assert.equal(attempts.at(-1).message, "draft");
+
   const requestsBeforeUnavailableStorage = attempts.length;
   assert.throws(() => createDurableSender({
     client: durableClient,
