@@ -102,7 +102,15 @@ func (c *Client) turnProgram(ctx context.Context, threadID string, thread Thread
 	return &turnProgramSelection{Program: program, Model: model, Effort: effort, Provider: thread.ModelProvider}, nil
 }
 
-func (c *Client) updateDaybreak(ctx context.Context, threadID string, update ThreadSettingsUpdate) (ThreadSettings, error) {
+// SetThreadDaybreak calls beforeWrite after checking idle state and model access,
+// immediately before requesting the metadata change. An error from beforeWrite
+// prevents the request. The callback runs under the worker's settings and queue
+// locks and must not re-enter the client.
+func (c *Client) SetThreadDaybreak(ctx context.Context, threadID string, enabled bool, beforeWrite func() error) (ThreadSettings, error) {
+	return c.updateThreadSettings(ctx, threadID, ThreadSettingsUpdate{DaybreakEnabled: &enabled}, beforeWrite)
+}
+
+func (c *Client) updateDaybreak(ctx context.Context, threadID string, update ThreadSettingsUpdate, beforeWrite func() error) (ThreadSettings, error) {
 	if !c.options.ManageDaybreak {
 		return ThreadSettings{}, errors.New("this client does not support Daybreak settings")
 	}
@@ -124,6 +132,11 @@ func (c *Client) updateDaybreak(ctx context.Context, threadID string, update Thr
 	if *update.DaybreakEnabled {
 		thread.DaybreakEnabled = update.DaybreakEnabled
 		if _, err := c.turnProgram(ctx, threadID, thread, "", ""); err != nil {
+			return ThreadSettings{}, err
+		}
+	}
+	if beforeWrite != nil {
+		if err := beforeWrite(); err != nil {
 			return ThreadSettings{}, err
 		}
 	}

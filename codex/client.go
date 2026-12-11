@@ -4264,6 +4264,10 @@ func (c *Client) settingsUpdateLock(threadID string) *sync.Mutex {
 func (c *Client) UpdateThreadSettings(
 	ctx context.Context, threadID string, update ThreadSettingsUpdate,
 ) (ThreadSettings, error) {
+	return c.updateThreadSettings(ctx, threadID, update, nil)
+}
+
+func (c *Client) updateThreadSettings(ctx context.Context, threadID string, update ThreadSettingsUpdate, beforeDaybreakWrite func() error) (ThreadSettings, error) {
 	if update.ReasoningEffort != nil && *update.ReasoningEffort == "" {
 		return ThreadSettings{}, errors.New("Codex cannot clear reasoning effort on an existing thread")
 	}
@@ -4274,7 +4278,7 @@ func (c *Client) UpdateThreadSettings(
 	watchTransition.Lock()
 	defer watchTransition.Unlock()
 	if update.DaybreakEnabled != nil {
-		return c.updateDaybreak(ctx, threadID, update)
+		return c.updateDaybreak(ctx, threadID, update, beforeDaybreakWrite)
 	}
 	if err := c.resumeThread(ctx, threadID); err != nil {
 		return ThreadSettings{}, fmt.Errorf("subscribe to Codex thread settings: %w", err)
