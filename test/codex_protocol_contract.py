@@ -362,6 +362,16 @@ client_requests.extend([
     request("thread/goal/set", {"threadId": "thread-1", "objective": "Amended objective", "origin": "automatic"}),
     request("thread/goal/clear", {"threadId": "thread-1", "origin": "user"}),
 ])
+# Empty-member reconciliation pins a subscriber before applying settings only
+# under explicit caller-owned recipient exclusion and fresh no-work proof.
+client_requests.extend([
+    request("thread/turns/list", {"threadId": "thread-1", "limit": 1, "sortDirection": "desc", "itemsView": "notLoaded"}),
+    request("thread/resume", {"threadId": "thread-1", "excludeTurns": True,
+        "sandbox": "danger-full-access", "approvalPolicy": "never",
+        "developerInstructions": lifecycle_developer_instructions}),
+    request("thread/settings/update", {"threadId": "thread-1",
+        "sandboxPolicy": {"type": "dangerFullAccess"}, "approvalPolicy": "never"}),
+])
 implemented_calls = Counter(call_pattern.findall(client_source))
 covered_calls = Counter(message["method"] for message in client_requests)
 if implemented_calls != covered_calls:

@@ -44,6 +44,18 @@ before resume can release saved work; native resume overrides alone do not
 change their retained permissions. Cold threads receive the policy in their
 load request. Settings updates apply to subsequent turns and preserve an active
 turn's policy.
+For a newly initialized member's first assignment, an application holding
+exclusive admission for that recipient can call
+`ReconcileUnstartedThreadInstructionsWithPolicy`. It resumes before updating
+settings only after proving idle, zero task turns, no queue or goal, resolved
+submissions and exact persisted project identity. This avoids a native idle
+unload racing a settings update. A successful resume pins the subscriber;
+permissions are then applied before the first task. Ineligible threads return
+false without mutation and keep the ordinary policy-first path. Unknown outcomes
+fail closed; only the exact native closing refusal is retried within five seconds.
+The caller must validate ownership and exclude concurrent goal, queue and input
+mutations throughout admission. This helper is not for passive reconnection.
+
 Use `QueueWithPolicy` for application-owned queued work: adding to a loaded
 native thread can execute immediately. It applies permissions before enqueueing
 and keeps cold queues unloaded until explicit activation.
