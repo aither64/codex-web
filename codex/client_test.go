@@ -3075,7 +3075,8 @@ func TestRequireThreadIdleRejectsAnActiveTurn(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			err := client.RequireThreadIdle(ctx, "thread-1", "/workspace/work/example")
-			if (err == nil) != testCase.ok {
+			var busy *ThreadBusyError
+			if (err == nil) != testCase.ok || (!testCase.ok && !errors.As(err, &busy)) {
 				t.Fatalf("idle = %t, want %t: %v", err == nil, testCase.ok, err)
 			}
 		})
@@ -3161,7 +3162,8 @@ func TestRequireThreadIdleRejectsPendingRequestsAndQueuedMessages(t *testing.T) 
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			err := client.RequireThreadIdle(ctx, "thread-1", "/workspace/work/example")
-			if err == nil || !strings.Contains(err.Error(), testCase.want) {
+			var busy *ThreadBusyError
+			if !errors.As(err, &busy) || !strings.Contains(err.Error(), testCase.want) {
 				t.Fatalf("idle check = %v, want %q", err, testCase.want)
 			}
 		})
@@ -3221,7 +3223,8 @@ func TestRequireThreadIdleRejectsUnresolvedDurableSubmissionAttempts(t *testing.
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			err := client.RequireThreadIdle(ctx, "thread-1", "/workspace/work/example")
-			if err == nil || !strings.Contains(err.Error(), testCase.want) {
+			var busy *ThreadBusyError
+			if !errors.As(err, &busy) || !strings.Contains(err.Error(), testCase.want) {
 				t.Fatalf("idle check = %v, want %q", err, testCase.want)
 			}
 		})

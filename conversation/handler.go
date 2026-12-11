@@ -905,7 +905,14 @@ func (handler *Handler) settings(response http.ResponseWriter, request *http.Req
 	}
 	settings, err := target.Operations.Settings.Update(request.Context(), target.Identity, update)
 	if err != nil {
-		handler.serverError(response, request, err)
+		switch {
+		case errors.Is(err, errDaybreakBusy):
+			writeError(response, http.StatusConflict, errDaybreakBusy.Error())
+		case errors.Is(err, errDaybreakUnavailable):
+			writeError(response, http.StatusUnprocessableEntity, errDaybreakUnavailable.Error())
+		default:
+			handler.serverError(response, request, err)
+		}
 		return
 	}
 	writeJSON(response, http.StatusOK, settings)

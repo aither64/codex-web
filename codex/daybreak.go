@@ -43,6 +43,8 @@ func (s *turnProgramSelection) apply(params map[string]any) {
 	}
 }
 
+var ErrAccessProgramUnavailable = errors.New("the provider does not advertise the selected access program")
+
 func selectTurnProgram(models []Model, model string, enabled bool) (string, error) {
 	var programs *ModelAccessPrograms
 	found := false
@@ -70,7 +72,7 @@ func selectTurnProgram(models []Model, model string, enabled bool) (string, erro
 	if !enabled && found && (programs == nil || len(programs.Cyber) == 0) {
 		return "", nil
 	}
-	return "", fmt.Errorf("the provider does not advertise the selected access program for %q", model)
+	return "", fmt.Errorf("%w for %q", ErrAccessProgramUnavailable, model)
 }
 
 func (c *Client) turnProgram(ctx context.Context, threadID string, thread ThreadMetadata, model, effort string) (*turnProgramSelection, error) {

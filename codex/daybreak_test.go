@@ -2,6 +2,7 @@ package codex
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -78,7 +79,7 @@ func TestDaybreakDiscovery(t *testing.T) {
 				model.AvailableAccessPrograms = &ModelAccessPrograms{Cyber: tc.programs, DaybreakAvailability: tc.availability}
 			}
 			got, err := selectTurnProgram([]Model{model}, "selected", tc.enabled)
-			if got != tc.want || (err != nil) != tc.reject {
+			if got != tc.want || (err != nil) != tc.reject || errors.Is(err, ErrAccessProgramUnavailable) != tc.reject {
 				t.Fatalf("got %q, %v", got, err)
 			}
 		})

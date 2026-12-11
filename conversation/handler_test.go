@@ -24,6 +24,7 @@ type fakeClient struct {
 	verifiedCwd    string
 	sentThread     string
 	sentText       string
+	settingsErr    error
 	queueErr       error
 	sendErr        error
 	verifyErr      error
@@ -305,7 +306,7 @@ func (client *fakeClient) ListCollaborationModes(context.Context) ([]codex.Colla
 func (client *fakeClient) UpdateThreadSettings(
 	context.Context, string, codex.ThreadSettingsUpdate,
 ) (codex.ThreadSettings, error) {
-	return codex.ThreadSettings{}, nil
+	return codex.ThreadSettings{}, client.settingsErr
 }
 func (client *fakeClient) RespondDecision(context.Context, string, string, string) error {
 	return nil
@@ -708,6 +709,37 @@ func TestHandlerRoutesCompleteConversationSurface(t *testing.T) {
 			}
 			if client.verifiedThread != "trusted-thread" {
 				t.Fatal("operation bypassed target verification")
+			}
+		})
+	}
+}
+
+func TestDaybreakSettingsRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		cause  error
+		status int
+		want   string
+	}{
+		{"busy", &codex.ThreadBusyError{}, http.StatusConflict, "Worker is busy"},
+		{"unavailable", fmt.Errorf("%w for private-model", codex.ErrAccessProgramUnavailable), http.StatusUnprocessableEntity, "Daybreak is unavailable"},
+		{"transport", errors.New("private-socket"), http.StatusServiceUnavailable, "Codex service is unavailable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &fakeClient{settingsErr: tc.cause}
+			handler, err := NewHandler(Options{AllowedOrigins: []string{"https://workspace.example.test"}, Resolver: ResolverFunc(func(context.Context, ResolveRequest) (Target, error) {
+				return Target{Client: client, ThreadID: "worker", Directory: "/work", Capabilities: Capabilities{Settings: true}, MutationLock: NewMutationLock(),
+					CurrentSettings: func(context.Context) (codex.ThreadSettings, error) { return codex.ThreadSettings{}, nil }}, nil
+			})})
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest(http.MethodPost, "/codex/conversations/worker/settings", strings.NewReader(`{"daybreakEnabled":true}`))
+			req.Header.Set("Origin", "https://workspace.example.test")
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, req)
+			if w.Code != tc.status || !strings.Contains(w.Body.String(), tc.want) || strings.Contains(w.Body.String(), "private-") {
+				t.Fatalf("%d %s", w.Code, w.Body)
 			}
 		})
 	}

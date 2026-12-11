@@ -3445,7 +3445,7 @@ func (c *Client) requireSubmissionAttemptsExcept(ctx context.Context, threadID s
 		return err
 	}
 	if deletionCount != 0 {
-		return fmt.Errorf("Codex thread %s has %d unresolved queue deletion(s); reopen its queue and retry deletion", threadID, deletionCount)
+		return threadBusy("Codex thread %s has %d unresolved queue deletion(s); reopen its queue and retry deletion", threadID, deletionCount)
 	}
 
 	type resolutionSnapshot struct {
@@ -3478,7 +3478,7 @@ func (c *Client) requireSubmissionAttemptsExcept(ctx context.Context, threadID s
 		return err
 	}
 	if snapshot.unresolvedSendCount > 0 {
-		return fmt.Errorf(
+		return threadBusy(
 			"Codex thread %s has %d unresolved message attempt(s)",
 			threadID, snapshot.unresolvedSendCount,
 		)
@@ -3540,7 +3540,7 @@ func (c *Client) requireSubmissionAttemptsExcept(ctx context.Context, threadID s
 		}
 	}
 	if unknown > 0 {
-		return fmt.Errorf("Codex thread %s has %d unresolved queued message attempt(s)", threadID, unknown)
+		return threadBusy("Codex thread %s has %d unresolved queued message attempt(s)", threadID, unknown)
 	}
 	return nil
 }
@@ -4508,6 +4508,15 @@ func (c *Client) VerifyThread(ctx context.Context, threadID, cwd string) error {
 	return nil
 }
 
+// ThreadBusyError identifies observed work that prevents an idle-only change.
+type ThreadBusyError struct{ detail string }
+
+func (e *ThreadBusyError) Error() string { return e.detail }
+
+func threadBusy(format string, args ...any) error {
+	return &ThreadBusyError{detail: fmt.Sprintf(format, args...)}
+}
+
 func (c *Client) RequireThreadIdle(ctx context.Context, threadID, cwd string) error {
 	if err := c.VerifyThread(ctx, threadID, cwd); err != nil {
 		return err
@@ -4520,14 +4529,14 @@ func (c *Client) RequireThreadIdle(ctx context.Context, threadID, cwd string) er
 		return fmt.Errorf("inspect pending Codex requests: %w", err)
 	}
 	if len(prompts) > 0 {
-		return fmt.Errorf("Codex thread %s has %d pending request(s)", threadID, len(prompts))
+		return threadBusy("Codex thread %s has %d pending request(s)", threadID, len(prompts))
 	}
 	queued, err := c.ListQueue(ctx, threadID)
 	if err != nil {
 		return fmt.Errorf("inspect queued Codex messages: %w", err)
 	}
 	if len(queued) > 0 {
-		return fmt.Errorf("Codex thread %s has %d queued message(s)", threadID, len(queued))
+		return threadBusy("Codex thread %s has %d queued message(s)", threadID, len(queued))
 	}
 	return c.RequireSubmissionAttemptsResolved(ctx, threadID)
 }
@@ -4559,7 +4568,7 @@ func (c *Client) RequireThreadTurnsIdle(ctx context.Context, threadID string) er
 	}
 	turn := (*page.Data)[0]
 	if turn.ID == "" || !slices.Contains([]string{"completed", "failed", "interrupted"}, turn.Status) {
-		return fmt.Errorf("Codex thread %s is not idle (latest turn %s has status %q)", threadID, turn.ID, turn.Status)
+		return threadBusy("Codex thread %s is not idle (latest turn %s has status %q)", threadID, turn.ID, turn.Status)
 	}
 	return nil
 }

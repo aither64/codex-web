@@ -19,6 +19,9 @@ type legacyQueueError struct {
 	observation bool
 }
 
+var errDaybreakBusy = errors.New("Worker is busy. Wait until it is idle and try again.")
+var errDaybreakUnavailable = errors.New("Daybreak is unavailable for this worker’s provider and model.")
+
 func daybreakQueueRefused(err error) bool { return errors.Is(err, codex.ErrDaybreakQueue) }
 
 func (err *legacyQueueError) Error() string { return err.err.Error() }
@@ -215,6 +218,15 @@ func (adapter *legacyBackend) Modes(ctx context.Context, _ backend.Identity) ([]
 }
 func (adapter *legacyBackend) Update(ctx context.Context, id backend.Identity, update backend.SettingsUpdate) (backend.Settings, error) {
 	value, err := adapter.target.Client.UpdateThreadSettings(ctx, id.ConversationID, codex.ThreadSettingsUpdate{DaybreakEnabled: update.DaybreakEnabled, Model: update.Model, ReasoningEffort: update.ReasoningEffort, CollaborationMode: update.CollaborationMode})
+	if update.DaybreakEnabled != nil && err != nil {
+		var busy *codex.ThreadBusyError
+		switch {
+		case errors.As(err, &busy):
+			return backend.Settings{}, errDaybreakBusy
+		case errors.Is(err, codex.ErrAccessProgramUnavailable):
+			return backend.Settings{}, errDaybreakUnavailable
+		}
+	}
 	return projectThreadSettings(value), err
 }
 func (adapter *legacyBackend) Respond(ctx context.Context, id backend.Identity, response backend.PromptResponse) error {
