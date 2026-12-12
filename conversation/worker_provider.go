@@ -32,7 +32,14 @@ func validWorkerProviderChange(change backend.WorkerProviderChange) bool {
 }
 
 func validWorkerProviderState(state backend.WorkerProviderState) bool {
-	if !validProviderValue(state.Revision) || !validProviderValue(state.ProviderID) || !validProviderValue(state.DefaultProviderID) {
+	if !validProviderValue(state.Revision) || !validProviderValue(state.ProviderID) {
+		return false
+	}
+	if state.DefaultProviderID == "" {
+		if state.Inherited || !validProviderValue(state.Model) || !validProviderValue(state.ReasoningEffort) {
+			return false
+		}
+	} else if !validProviderValue(state.DefaultProviderID) {
 		return false
 	}
 	seen := map[string]bool{}
@@ -45,6 +52,17 @@ func validWorkerProviderState(state backend.WorkerProviderState) bool {
 	return true
 }
 
+func validExplicitWorkerProviderResult(requested backend.WorkerProviderChange, applied backend.WorkerProviderState) bool {
+	if applied.DefaultProviderID != "" {
+		return true
+	}
+	if requested.Inherit || requested.ProviderID == nil || *requested.ProviderID != applied.ProviderID {
+		return false
+	}
+	return (requested.Model == nil || *requested.Model == applied.Model) &&
+		(requested.ReasoningEffort == nil || *requested.ReasoningEffort == applied.ReasoningEffort)
+}
+
 func validWorkerProviderOperation(value backend.WorkerProviderOperation, id string) bool {
 	if value.OperationID != id || !validWorkerProviderChange(value.Requested) || value.Requested.OperationID != id ||
 		(value.Reason != "" && !validProviderValue(value.Reason)) || (value.Applied != nil && !validWorkerProviderState(*value.Applied)) {
@@ -52,7 +70,7 @@ func validWorkerProviderOperation(value backend.WorkerProviderOperation, id stri
 	}
 	switch value.State {
 	case "completed":
-		return value.Applied != nil
+		return value.Applied != nil && validExplicitWorkerProviderResult(value.Requested, *value.Applied)
 	case "pending", "waiting", "running", "failed", "recovery_required", "cancelled":
 		return true
 	}

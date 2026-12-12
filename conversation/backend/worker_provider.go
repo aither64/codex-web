@@ -3,7 +3,9 @@ package backend
 // WorkerProviderState is the confirmed selection of the resolved worker. Revision
 // is an opaque adapter-owned CAS token covering original worker incarnation,
 // selection/binding, authoritative model/effort and inheritance source defaults.
-// Empty model/effort mean unknown, never permission to apply a provider default.
+// An empty DefaultProviderID denotes an explicit-only selection; it requires
+// Inherited=false and a complete ProviderID, Model and ReasoningEffort. Otherwise
+// empty model/effort mean unknown, never permission to apply a provider default.
 type WorkerProviderState struct {
 	Daybreak          string           `json:"daybreak,omitempty"`
 	Revision          string           `json:"revision"`
@@ -36,6 +38,9 @@ type WorkerProviderChange struct {
 // State is pending, waiting, running, completed, failed, recovery_required or
 // cancelled. Reason is a public stable code, not a native error or private URL.
 // Completed requires Applied; acceptance alone does not establish completion.
+// For a completed operation with an explicit-only provider, Applied matches
+// the requested provider and every requested model or effort. The adapter
+// verifies omitted settings.
 type WorkerProviderOperation struct {
 	OperationID string               `json:"operationId"`
 	State       string               `json:"state"`
