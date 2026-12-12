@@ -291,6 +291,45 @@ test("successful optional goal reads clear their deadline and abort listener", a
   assert.equal(aborts.mock.callCount(), 0);
 });
 
+test("optional goal directory pages use the goal deadline", async t => {
+  const {createConversationClient} = await import("../conversation/assets/conversation.js");
+  const {refreshPolicy} = await import("../conversation/assets/refresh.js");
+  t.mock.timers.enable({apis: ["setTimeout"]});
+  let signal;
+  const client = createConversationClient({id: "example", fetch: (_, init) => {
+    signal = init.signal;
+    return new Promise(() => {});
+  }});
+  const read = client.goalPage();
+  const failure = assert.rejects(read, /timed out/);
+  await settle();
+  t.mock.timers.tick(Math.min(refreshPolicy.readDeadlineMs, refreshPolicy.transcriptDeadlineMs / 2));
+  await failure;
+  assert.equal(signal.aborted, true);
+  assert.equal(getEventListeners(signal, "abort").length, 0);
+});
+
+test("optional goal fields settle on request cancellation", async () => {
+  const {createConversationClient} = await import("../conversation/assets/conversation.js");
+  const controller = new AbortController();
+  let calls = 0, signal;
+  const client = createConversationClient({id: "example", fetch: (_, init) => {
+    calls++; signal = init.signal;
+    return new Promise(() => {});
+  }});
+  const read = client.goalField({
+    scope: "scope_one", id: "00000000000000000000000000000001", field: "blocker",
+    signal: controller.signal,
+  });
+  const failure = assert.rejects(read, /superseded/);
+  await settle();
+  controller.abort(new Error("superseded"));
+  await failure;
+  assert.equal(calls, 1);
+  assert.equal(signal.aborted, true);
+  assert.equal(getEventListeners(signal, "abort").length, 0);
+});
+
 
 test("an early failed snapshot cancels its hung reconciliation sibling", async t => {
   let siblingAborts = 0;

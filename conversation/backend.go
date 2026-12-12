@@ -56,6 +56,10 @@ type BackendTarget struct {
 	// message requests. Its presence owns every retry and never authorizes a
 	// fresh send or fallback to Operations.Send.
 	LookupSend func(context.Context, backend.Identity, backend.SendRequest) (backend.SendResult, error)
+	// PresentGoalField is an independently authorized, request-scoped
+	// projection of one literal directory field. Its presence never grants a
+	// directory read, and nil is a valid projected blocker or wait value.
+	PresentGoalField func(context.Context, backend.Identity, backend.GoalDirectoryScope, string, backend.GoalDirectoryField, *string) (*string, error)
 	// Set only by the legacy constructor for its historical attachment-free
 	// queue reconciliation no-op. It never advertises native completion support.
 	legacyQueueReconcile bool

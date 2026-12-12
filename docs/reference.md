@@ -117,20 +117,42 @@ No automatic-setting or agent-intent policy is implemented by this contract.
 
 `backend.Operations.GoalDirectory` is a separate, optional backend-neutral
 reader for multiple goals. It neither implies nor replaces the singleton
-`GoalRead` operation, and the directory operation has no HTTP route. A consumer
-must hold its explicit goal-read grant and resolve the trusted `backend.Identity`
-on every call. The adapter returns an opaque observation scope and opaque page
-continuations; later pages and selected objective, blocker or wait reads remain
-bound to that identity, generation and scope. Page reads never fetch fields.
+`GoalRead` operation. A consumer must hold its explicit goal-read grant and
+resolve the trusted `backend.Identity` on every call. The adapter returns an
+opaque observation scope and opaque page continuations. Later pages and selected
+objective, blocker or wait reads remain bound to that identity, generation and
+scope. Page reads never fetch fields.
+
+An application can opt in to the shared HTTP projection by supplying
+`BackendTarget.Operations.GoalDirectory`. `GET /goal?view=directory` reads the
+first page and `GET /goal?view=directory&cursor=...` reads one later page. Both
+return `{scope,goals,next}`. Counters are signed-64-bit decimal strings and
+lineage and `next` use explicit nulls. A selected literal field uses
+`GET /goal?view=directory&scope=...&id=...&field=...`. It also requires a
+request-scoped `BackendTarget.PresentGoalField`. The handler returns only that
+presenter's independently approved value, including an explicit null blocker or
+wait. The presenter may redact the text of a field. It must preserve the
+distinction between an absent value and a value with text. The handler never
+falls back to the singleton operation or exposes an unpresented field. Plain
+`GET /goal` and all goal mutations keep their existing behavior.
+
+The browser client exposes the negotiated reads as
+`client.goalPage({cursor, signal})` and
+`client.goalField({scope, id, field, signal})`. It validates the closed response
+shape, opaque tokens, exact selection, row bounds and decimal strings without
+converting counters through JavaScript `Number`. Applications own traversal and
+selection state: restart from page one after `goal_stale`, discard superseded
+chains, and clear observations when their authority or conversation is replaced.
+The client does not poll, select a current goal or fetch fields eagerly.
 
 Directory rows retain exact 32-character lowercase hexadecimal IDs, six closed
 lifecycle statuses, positive wording revisions, nonnegative turn counts, lock
 state and nullable lineage. Pages contain at most 64 rows. Objective is literal
-UTF-8 up to 1 MiB; blocker and wait are independently nullable and up to 64 KiB
+UTF-8 up to 1 MiB. Blocker and wait are independently nullable and up to 64 KiB
 when present. No budget, accounting, timestamps or synthetic current goal are
 projected. Errors distinguish disabled, unsupported, unavailable, stale scope
 and a missing ID. Only a successful non-nil empty first page proves an empty
-directory; stale observations restart at page one without falling back to the
+directory. Stale observations restart at page one without falling back to the
 singleton reader.
 
 `CodexGoalOperations(reader, writer, stopper, turns)` constructs only those

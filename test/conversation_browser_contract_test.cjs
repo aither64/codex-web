@@ -152,6 +152,81 @@ class MemoryStorage {
   assert.deepEqual(JSON.parse(goalRequests[1].options.body), goalChange);
   goalRead.abort();
   assert(goalRequests.every(({options}) => options.signal.aborted));
+
+  const directoryRows = Array.from({length: 64}, (_, index) => ({
+    id: (index + 1).toString(16).padStart(32, "0"), status: index === 0 ? "blocked" : "active",
+    revision: index === 0 ? "9223372036854775807" : "1", locked: index === 0, turns: String(index),
+    parent: index === 0 ? "00000000000000000000000000000002" : null,
+    replacedBy: index === 0 ? "00000000000000000000000000000041" : null,
+  }));
+  const directoryRequests = [];
+  const directoryClient = createConversationClient({id: "opaque", basePath: "/shared", fetch: async (path, options) => {
+    directoryRequests.push({path, options});
+    let payload;
+    if (path.endsWith("cursor=next_cut")) payload = {
+      scope: "scope_one", goals: Array.from({length: 4}, (_, index) => ({
+        id: (index + 65).toString(16).padStart(32, "0"), status: "completed", revision: "2",
+        locked: false, turns: "0", parent: null, replacedBy: null,
+      })), next: null,
+    };
+    else if (path.includes("&field=wait_for")) payload = {
+      scope: "scope_one", id: directoryRows[0].id, field: "wait_for", value: null,
+    };
+    else payload = {scope: "scope_one", goals: directoryRows, next: "next_cut"};
+    return {ok: true, status: 200, json: async () => payload};
+  }});
+  const firstGoalPage = await directoryClient.goalPage();
+  const secondGoalPage = await directoryClient.goalPage({cursor: firstGoalPage.next});
+  const selectedGoalField = await directoryClient.goalField({
+    scope: firstGoalPage.scope, id: firstGoalPage.goals[0].id, field: "wait_for",
+  });
+  assert.equal(firstGoalPage.goals[0].revision, "9223372036854775807");
+  assert.equal(secondGoalPage.goals.length, 4);
+  assert.equal(selectedGoalField.value, null);
+  assert.deepEqual(directoryRequests.map(({path}) => path), [
+    "/shared/conversations/opaque/goal?view=directory",
+    "/shared/conversations/opaque/goal?view=directory&cursor=next_cut",
+    `/shared/conversations/opaque/goal?view=directory&scope=scope_one&id=${directoryRows[0].id}&field=wait_for`,
+  ]);
+  assert(directoryRequests.every(({options}) => options.credentials === "same-origin" && options.signal));
+
+  let invalidCalls = 0;
+  const invalidDirectoryClient = createConversationClient({id: "opaque", fetch: async () => {
+    invalidCalls++;
+    return {ok: true, status: 200, json: async () => ({
+      scope: "scope_one", goals: [{...directoryRows[0], revision: "9223372036854775808"}], next: null,
+    })};
+  }});
+  await assert.rejects(invalidDirectoryClient.goalPage(), /Invalid goal directory response/);
+  await assert.rejects(invalidDirectoryClient.goalPage({cursor: "bad/token"}), /Invalid goal directory cursor/);
+  await assert.rejects(invalidDirectoryClient.goalField({scope: "scope_one", id: directoryRows[0].id, field: "private"}), /Invalid goal field selection/);
+  assert.equal(invalidCalls, 1, "invalid selections must not reach transport");
+
+  const invalidDirectoryPages = [
+    {scope: null, goals: [], next: null},
+    {scope: true, goals: [], next: null},
+    {scope: "scope_one", goals: [{...directoryRows[0], id: null}], next: null},
+    {scope: "scope_one", goals: [{...directoryRows[0], id: true}], next: null},
+    {scope: "scope_one", goals: [
+      {...directoryRows[0], id: [directoryRows[0].id]},
+      {...directoryRows[1], id: [directoryRows[0].id]},
+    ], next: null},
+  ];
+  for (const payload of invalidDirectoryPages) {
+    const invalid = createConversationClient({id: "opaque", fetch: async () => ({
+      ok: true, status: 200, json: async () => payload,
+    })});
+    await assert.rejects(invalid.goalPage(), /Invalid goal directory response/);
+  }
+
+  const crossedFieldClient = createConversationClient({id: "opaque", fetch: async () => ({
+    ok: true, status: 200, json: async () => ({
+      scope: "other_scope", id: directoryRows[0].id, field: "objective", value: "private",
+    }),
+  })});
+  await assert.rejects(crossedFieldClient.goalField({
+    scope: "scope_one", id: directoryRows[0].id, field: "objective",
+  }), /Invalid goal field response/);
   let stopAttempts = 0;
   const partialStop = {goalPaused: true, interrupted: false, idle: false, interruptError: "unconfirmed"};
   const stopClient = createConversationClient({id: "opaque", fetch: async () => {

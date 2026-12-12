@@ -3,6 +3,7 @@ package backend_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -42,15 +43,28 @@ func (reader *representativeGoalDirectory) ReadGoalPage(_ context.Context, id ba
 	if reader.pageErr != nil {
 		return backend.GoalDirectoryPage{}, reader.pageErr
 	}
+	if continuation == goalNext {
+		rows := make([]backend.GoalDirectoryEntry, 4)
+		for i := range rows {
+			rows[i] = backend.GoalDirectoryEntry{ID: fmt.Sprintf("%032x", i+200), Status: backend.GoalDirectoryActive, Revision: 1}
+		}
+		return backend.GoalDirectoryPage{Scope: goalScope, Goals: rows}, nil
+	}
 	if continuation != "" {
 		return backend.GoalDirectoryPage{}, backend.ErrGoalStale
 	}
-	return backend.GoalDirectoryPage{Scope: goalScope, Goals: []backend.GoalDirectoryEntry{{
+	rows := make([]backend.GoalDirectoryEntry, 64)
+	rows[0] = backend.GoalDirectoryEntry{
 		ID: goalID, Status: backend.GoalDirectoryBlocked, Revision: 3, Turns: 0,
 		Parent: pointer(parentID), ReplacedBy: pointer(replacedBy),
-	}, {
+	}
+	rows[1] = backend.GoalDirectoryEntry{
 		ID: parentID, Status: backend.GoalDirectoryCompleted, Revision: 1, Turns: 2,
-	}}}, nil
+	}
+	for i := 2; i < len(rows); i++ {
+		rows[i] = backend.GoalDirectoryEntry{ID: fmt.Sprintf("%032x", i+100), Status: backend.GoalDirectoryPaused, Revision: 1}
+	}
+	return backend.GoalDirectoryPage{Scope: goalScope, Goals: rows, Next: pointerContinuation(goalNext)}, nil
 }
 
 func (reader *representativeGoalDirectory) ReadGoalField(_ context.Context, id backend.Identity, scope backend.GoalDirectoryScope, goal string, field backend.GoalDirectoryField) (*string, error) {
@@ -84,13 +98,17 @@ func TestGoalDirectoryIsIndependentAndUsesTrustedIdentity(t *testing.T) {
 		t.Fatalf("singleton absence changed: snapshot=%+v calls=%d err=%v", snapshot, singleton.calls, err)
 	}
 	page, err := operations.GoalDirectory.ReadGoalPage(t.Context(), id, "")
-	if err != nil || !page.Valid() || len(page.Goals) != 2 || page.Goals[0].ID != goalID ||
+	if err != nil || !page.Valid() || len(page.Goals) != 64 || page.Goals[0].ID != goalID || page.Next == nil || *page.Next != goalNext ||
 		directory.pageCalls != 1 || directory.fieldCalls != 0 {
 		t.Fatalf("directory page = %+v, pages=%d fields=%d err=%v", page, directory.pageCalls, directory.fieldCalls, err)
 	}
+	later, err := operations.GoalDirectory.ReadGoalPage(t.Context(), id, *page.Next)
+	if err != nil || !later.Valid() || len(later.Goals) != 4 || later.Next != nil || directory.pageCalls != 2 {
+		t.Fatalf("directory continuation = %+v, pages=%d err=%v", later, directory.pageCalls, err)
+	}
 	value, err := operations.GoalDirectory.ReadGoalField(t.Context(), id, page.Scope, page.Goals[0].ID, backend.GoalDirectoryObjective)
 	if err != nil || !backend.GoalDirectoryObjective.Valid(value) || value == nil || *value != " literal objective \n" ||
-		directory.pageCalls != 1 || directory.fieldCalls != 1 {
+		directory.pageCalls != 2 || directory.fieldCalls != 1 {
 		t.Fatalf("directory field = %q, pages=%d fields=%d err=%v", valueOrEmpty(value), directory.pageCalls, directory.fieldCalls, err)
 	}
 
