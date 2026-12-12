@@ -359,7 +359,31 @@ type HistoryCursor string
 // TranscriptPage retains the browser's bounded history page shape.
 type TranscriptPage struct {
 	Transcript
-	OlderCursor     *HistoryCursor `json:"olderCursor"`
-	HasOlder        bool           `json:"hasOlder"`
-	MetadataPending bool           `json:"metadataPending"`
+	OlderCursor      *HistoryCursor    `json:"olderCursor"`
+	HasOlder         bool              `json:"hasOlder"`
+	MetadataPending  bool              `json:"metadataPending"`
+	AssistantPreview *AssistantPreview `json:"assistantPreview,omitempty"`
+}
+
+// AssistantPreview is the complete, provisional assistant overlay for an
+// authorized newest page. The adapter holds publication authority through the
+// response, and changes Generation whenever that authority or the source resets.
+// Generation is an opaque URL-safe token (1–128 bytes). Revision is a positive
+// JavaScript-safe integer and increases when the set changes in that generation.
+// A revision identifies immutable items. Use a non-nil empty Items slice to
+// retract the overlay, or omit the page field when preview support is absent.
+// The HTTP overlay is limited to 100 items and 512 KiB of encoded JSON.
+type AssistantPreview struct {
+	Generation string                 `json:"generation"`
+	Revision   uint64                 `json:"revision"`
+	Items      []AssistantPreviewItem `json:"items"`
+}
+
+// AssistantPreviewItem carries already authorized, redacted plain text. ItemID
+// is the exact ID of the eventual agentMessage (with no TurnID). IDs are at
+// most 256 bytes and text is at most 16 KiB, both in UTF-8.
+type AssistantPreviewItem struct {
+	ItemID  string `json:"itemId"`
+	Text    string `json:"text"`
+	Clipped bool   `json:"clipped,omitempty"`
 }

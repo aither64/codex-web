@@ -27,6 +27,7 @@ type independentBackend struct {
 	tooManyPage bool
 	pageCursor  backend.HistoryCursor
 	pageErr     error
+	preview     *backend.AssistantPreview
 }
 
 func (b *independentBackend) Verify(_ context.Context, id backend.Identity) error {
@@ -51,7 +52,7 @@ func (b *independentBackend) ReadPage(ctx context.Context, id backend.Identity, 
 	if b.tooManyPage {
 		value.Entries = make([]backend.TranscriptEntry, 101)
 	}
-	return backend.TranscriptPage{Transcript: value}, nil
+	return backend.TranscriptPage{Transcript: value, AssistantPreview: b.preview}, nil
 }
 func (b *independentBackend) Pending(context.Context, backend.Identity) ([]backend.Prompt, error) {
 	return nil, nil
@@ -270,6 +271,94 @@ func TestNeutralHistoryCursorBoundsAndDispositions(t *testing.T) {
 		if response.Code != status || !strings.Contains(response.Body.String(), `"code":"`+code+`"`) {
 			t.Fatal(response.Code, response.Body.String())
 		}
+	}
+}
+
+func TestNeutralAssistantPreviewNewestOnly(t *testing.T) {
+	handler, b, target, releases := neutralFixture(t)
+	var presentedPreviews int
+	target.PresentTranscript = func(transcript *backend.Transcript) {
+		if len(transcript.Entries) != 1 {
+			t.Fatal("preview and durable transcript were presented together")
+		}
+		entry := &transcript.Entries[0]
+		if entry.Text == "hello" {
+			entry.HTML = "<p>hello</p>"
+			return
+		}
+		if entry.Kind != "agentMessage" || entry.ItemID != "response/0" || entry.TurnID != "" ||
+			entry.Text != "<marked>plain</marked>…" {
+			t.Fatalf("unexpected preview presentation input: %#v", entry)
+		}
+		presentedPreviews++
+		entry.HTML = "<p>plain…</p>"
+	}
+	read := func(route string, want *backend.AssistantPreview) {
+		t.Helper()
+		response := callNeutral(handler, http.MethodGet, route, "")
+		var page backend.TranscriptPage
+		if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &page) != nil ||
+			!reflect.DeepEqual(page.AssistantPreview, want) ||
+			(len(page.Entries) != 1 || page.Entries[0].HTML != "<p>hello</p>") {
+			t.Fatalf("unexpected page: %d %s", response.Code, response.Body.String())
+		}
+		if response.Header().Get("Cache-Control") != "no-store" ||
+			strings.Contains(response.Body.String(), `"assistantPreview":`) != (want != nil) ||
+			strings.Contains(response.Body.String(), `"html":"\u003cp\u003eplain…\u003c/p\u003e"`) != (want != nil && len(want.Items) > 0) {
+			t.Fatalf("unexpected preview presence/cache policy: %s", response.Body.String())
+		}
+	}
+	read("thread/page", nil)
+	b.preview = &backend.AssistantPreview{
+		Generation: "opaque-authority_1", Revision: 1,
+		Items: []backend.AssistantPreviewItem{{ItemID: "response/0", Text: "<marked>plain</marked>", Clipped: true}},
+	}
+	read("thread/page", b.preview)
+	read("thread/page?cursor=older", nil)
+	read("thread", nil)
+	b.preview = &backend.AssistantPreview{Generation: b.preview.Generation, Revision: 2, Items: []backend.AssistantPreviewItem{}}
+	read("thread/page", b.preview)
+	target.Capabilities.Read = false
+	response := callNeutral(handler, http.MethodGet, "thread/page", "")
+	if response.Code == http.StatusOK || strings.Contains(response.Body.String(), "assistantPreview") || *releases != 6 ||
+		presentedPreviews != 1 {
+		t.Fatalf("preview escaped read admission: %d %s", response.Code, response.Body.String())
+	}
+}
+
+func TestNeutralAssistantPreviewBounds(t *testing.T) {
+	many := make([]backend.AssistantPreviewItem, 101)
+	large := make([]backend.AssistantPreviewItem, 6)
+	for index := range large {
+		// JSON escaping makes the encoded overlay exceed the reply limit.
+		large[index] = backend.AssistantPreviewItem{ItemID: strings.Repeat("x", index+1), Text: strings.Repeat("<", 16<<10)}
+	}
+	item := backend.AssistantPreviewItem{ItemID: "response/0", Text: "unpublished preview"}
+	for _, tc := range []struct {
+		name       string
+		generation string
+		revision   uint64
+		items      []backend.AssistantPreviewItem
+	}{
+		{"generation", "../path", 1, []backend.AssistantPreviewItem{item}},
+		{"zero revision", "generation", 0, []backend.AssistantPreviewItem{item}},
+		{"unsafe revision", "generation", 1 << 53, []backend.AssistantPreviewItem{item}},
+		{"null set", "generation", 1, nil},
+		{"duplicate ID", "generation", 1, []backend.AssistantPreviewItem{item, item}},
+		{"invalid ID", "generation", 1, []backend.AssistantPreviewItem{{ItemID: "response\x00/0"}}},
+		{"invalid UTF-8", "generation", 1, []backend.AssistantPreviewItem{{ItemID: item.ItemID, Text: "\xff"}}},
+		{"text limit", "generation", 1, []backend.AssistantPreviewItem{{ItemID: item.ItemID, Text: strings.Repeat("x", (16<<10)+1)}}},
+		{"item limit", "generation", 1, many},
+		{"serialized limit", "generation", 1, large},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handler, b, _, _ := neutralFixture(t)
+			b.preview = &backend.AssistantPreview{Generation: tc.generation, Revision: tc.revision, Items: tc.items}
+			response := callNeutral(handler, http.MethodGet, "thread/page", "")
+			if response.Code != http.StatusServiceUnavailable || strings.Contains(response.Body.String(), "assistantPreview") {
+				t.Fatalf("invalid preview escaped: %d %s", response.Code, response.Body.String())
+			}
+		})
 	}
 }
 

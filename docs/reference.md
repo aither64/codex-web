@@ -714,8 +714,12 @@ visible. Build an authoritative range from the fresh newest page and its
 continuations. Once that range reaches the oldest retained entry or the end of
 history, replace the covered rows together; this also removes entries deleted
 from the new lineage. The expected thread identity also applies to authorized
-legacy `/thread` reads. Capture `repairVersion` with a historical cursor and
-discard its response or error if that version changes before it settles.
+legacy `/thread` reads. Capture `repairVersion` with a historical cursor. After
+checking that the request still owns the same thread, handle access denial and
+any applicable preview source reset before comparing `repairVersion`. Use the
+version comparison to discard stale durable results or cursor errors. See
+[Optional assistant previews](#optional-assistant-previews) for the preview
+retraction rules.
 
 `createTranscriptHistory({keyFor})` accepts an optional
 `keyFor(entry, index, entries)` callback for display identity. It uses this key for
@@ -1275,6 +1279,82 @@ constructor retains its attachment-free reconciliation acknowledgement.
 `Operations.ProviderInfo` optionally implements `ReadProvider(ctx, Identity)` for the scoped `GET provider` route. The handler uses the current resolver, the `Read` grant and request cancellation; an absent operation returns 404. The browser reads it with `client.provider({signal})`. A response can retain provider and account identity when usage is unavailable. Omit unavailable numeric values rather than reporting zero, and never return endpoint URLs, credentials, private paths or credential hashes.
 
 The legacy `Target.ProviderInfo` field forwards the same optional support. It does not change `Client` or the existing global provider endpoints.
+
+### Optional assistant previews
+
+A verified, read-authorized `PageReader` can set
+`backend.TranscriptPage.AssistantPreview` on the newest page. The response
+includes the entire current provisional set alongside the durable `entries`.
+The adapter must hold publication authority through the response and provide
+already authorized, redacted text. An overlay does not grant any operation.
+The following overlay contains a single clipped item.
+
+```json
+{
+  "generation": "opaque_scope",
+  "revision": 7,
+  "items": [{"itemId": "response/0", "text": "Good morning", "clipped": true}]
+}
+```
+
+`generation` is an opaque token of 1–128 ASCII letters, digits, underscores,
+or hyphens. Change it when source or publication authority changes or resets.
+`revision` is a positive JavaScript-safe integer. It increases within a
+generation as the set changes. Repeating a revision identifies the same set.
+`items: []` explicitly retracts all previews. Omitting `assistantPreview`
+also clears any visible previews when the newest response is current. The
+adapter must omit the field or refuse the request when preview authority is
+unavailable, and must discard results from revoked sources.
+
+Each item uses the exact unique ID of its eventual `agentMessage` with no
+`turnId`. IDs may be up to 256 UTF-8 bytes and must be nonempty and free of
+control characters. Each text may be up to 16 KiB of UTF-8. The overlay has a
+100-item and 512 KiB encoded JSON limit. Optional `clipped: true` marks a
+bounded preview. Only the application's existing `PresentTranscript` hook
+can add `html` for the preview. It must sanitize the rendered Markdown before
+returning it. Without that decoration, or when it exceeds the wire limit, the
+browser renders plain text.
+
+Older and repair pages continue to update durable history through the opaque
+cursor and carry no overlay. The legacy `thread` response also omits previews.
+Cursor expiry can leave the newest preview visible. Reset, authority loss
+and removal clear provisional rows. A matching durable row takes precedence
+over its preview, while historical rows keep their existing occurrence keys.
+
+`mountConversation` presents previews automatically. Custom embeddings can
+keep reading `history.entries` and `history.rows` for durable consumers, and
+use `history.displayRows` for presentation. Capture `history.previewVersion`
+before the newest request and pass it as the third argument to
+`history.applyNewest(page, now, version)`. A `null` update means the response
+is obsolete and the embedding should skip applying it.
+
+Capture `history.previewSourceVersion` with an Older or repair request. It
+changes when the history is cleared or a known preview generation is replaced.
+`history.clearAssistantPreview()` removes the display and fences outstanding
+newest responses, even when the overlay is already empty. It retains the
+last-known source for pending historical reads. For example, an event stream
+disconnect can clear the display while Older remains in flight. If a fresh
+newest page returns the same generation, a reset from that Older read still
+applies.
+
+For an outstanding request that still owns the current thread, clear previews
+on a 401, 403 or 404 regardless of source version. On
+`transcript_reset_required`, clear previews if the captured source version
+still matches. When a different source has been established, its previews
+remain visible. Handle these clears before checking the durable
+`repairVersion`. Render the retraction immediately and request a fresh newest
+snapshot. Cursor expiry only invalidates the applicable durable cursor.
+
+`readTranscriptPage` calls `onPageFallback` after a newest-page 404 or
+paging-unavailable 501 and before the authorized legacy read. Check that the
+read still owns the view and its captured `previewVersion` matches. Then clear
+and repaint, and use the resulting version for that same request. On
+suspension, cancel outstanding reads, clear the overlay and require a fresh
+newest read on resume. On thread replacement or
+teardown, retire the previous view's callbacks, cancel outstanding reads and
+clear its history or discard it along with the presentation. Existing
+terminal-only embeddings can keep using the durable rows and the existing
+call signatures.
 
 ### Worker provider selection
 

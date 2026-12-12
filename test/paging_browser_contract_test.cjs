@@ -256,7 +256,7 @@ const lineagePage = (items, turnId, cursor = null) => ({...page([], cursor),
     {status: 503}, {name: "AbortError"},
   ]) {
     const client = {...unsupported, threadPage: async () => { throw Object.assign(new Error("fault"), fault); }};
-    await assert.rejects(readTranscriptPage(client));
+    await assert.rejects(readTranscriptPage(client, {onPageFallback: () => assert.fail("non-fallback failure reached fallback")}), /fault/);
   }
   await assert.rejects(readTranscriptPage(missingRoute, {cursor: "older"}));
   assert.equal(fallbackReads, 7);
@@ -270,5 +270,69 @@ const lineagePage = (items, turnId, cursor = null) => ({...page([], cursor),
       {cursor: invalid.olderCursor === "same" ? "same" : undefined,
         expectedThreadId: invalid.threadId === "foreign" ? "thread-1" : undefined}));
   }
+
+  const liveHistory = createTranscriptHistory();
+  const id = "13d10d8401674cf78617597876cf3a83b/0";
+  const previewPage = (generation, revision, items) => ({
+    ...page([3], "older-1"), assistantPreview: {generation, revision, items},
+  });
+  const fragment = previewPage("owner_a", 1, [{itemId: id, text: "<em>plain</em>", clipped: true, html: "<p>plain…</p>"}]);
+  const terminal = {itemId: id, kind: "agentMessage", text: "whole response"};
+  const previewKey = transcriptEntryKey(terminal);
+  const older = {...previewPage("owner_a", 8, [{itemId: "foreign/0", text: "never visible"}]), entries: [entry(2)]};
+  const readPage = (value, options) => readTranscriptPage({threadPage: async () => value}, options);
+  const newest = await readPage(fragment);
+  assert.deepEqual(newest.assistantPreview, fragment.assistantPreview);
+  const first = liveHistory.applyNewest(newest);
+  assert.ok(first.changed.has(previewKey));
+  assert.deepEqual(liveHistory.entries, [entry(3)], "preview is independent of durable consumers");
+  assert.deepEqual(liveHistory.displayRows.at(-1), {
+    key: previewKey, entry: {itemId: id, kind: "agentMessage", text: "<em>plain</em>", html: "<p>plain…</p>", displayText: "<em>plain</em>…"},
+  });
+  assert.equal((await readPage(older, {cursor: "held-older"})).assistantPreview, undefined);
+  liveHistory.applyOlder(older);
+  liveHistory.applyRepair(older);
+  assert.equal(liveHistory.displayRows.at(-1).key, previewKey);
+  assert.ok(!liveHistory.displayRows.some(row => row.entry.itemId === "foreign/0"));
+  const heldVersion = liveHistory.previewVersion;
+  const empty = await readPage(previewPage("owner_a", 2, []));
+  liveHistory.applyNewest(empty);
+  assert.equal(liveHistory.displayRows.length, liveHistory.rows.length);
+  assert.equal(liveHistory.applyNewest(fragment, Date.now(), heldVersion), null);
+  assert.equal(liveHistory.applyNewest(fragment), null, "lower revision cannot resurrect a preview");
+  liveHistory.applyNewest(previewPage("owner_a", 2, fragment.assistantPreview.items));
+  assert.equal(liveHistory.displayRows.length, liveHistory.rows.length, "same revision cannot contradict retraction");
+  liveHistory.applyNewest(previewPage("owner_a", 3, fragment.assistantPreview.items));
+  const completed = liveHistory.applyNewest({
+    ...previewPage("owner_a", 4, []), entries: [terminal], hasOlder: false, olderCursor: null,
+  });
+  assert.ok(completed.changed.has(previewKey));
+  assert.deepEqual(liveHistory.displayRows.filter(row => row.key === previewKey), [{key: previewKey, entry: terminal}]);
+  const idless = {kind: "agentMessage", text: "unkeyed earlier message"};
+  const historicalEntries = [terminal, idless, {...terminal, text: "historical duplicate ID"}];
+  const historicalKeys = historicalEntries.map(transcriptEntryKey);
+  assert.deepEqual(historicalKeys, [
+    previewKey, JSON.stringify(["", "", "agentMessage", 0]), JSON.stringify(["", id, "agentMessage", 1]),
+  ]);
+  const historical = createTranscriptHistory();
+  historical.applyNewest({...page([]), entries: historicalEntries});
+  assert.deepEqual(historical.rows.map(row => row.key), historicalKeys);
+  assert.deepEqual(historical.displayRows.map(row => row.entry), historicalEntries);
+  historical.applyNewest({...fragment, entries: historicalEntries});
+  assert.deepEqual(historical.rows.map(row => row.key), historicalKeys);
+  assert.deepEqual(historical.displayRows.map(row => row.entry), historicalEntries, "an ambiguous ID never hides durable rows");
+  historical.applyNewest({
+    ...fragment, entries: [idless, terminal], hasOlder: false, olderCursor: null,
+  });
+  assert.deepEqual(historical.displayRows.map(row => row.entry), [idless, terminal], "terminal matching survives a legacy occurrence key");
+  for (const preview of [null, {generation: "owner/a", revision: 1, items: []},
+    {...fragment.assistantPreview, revision: Number.MAX_SAFE_INTEGER + 1},
+    {...fragment.assistantPreview, items: [fragment.assistantPreview.items[0], fragment.assistantPreview.items[0]]},
+    {...fragment.assistantPreview, items: [{itemId: id, text: "ø".repeat(8193)}]},
+  ]) {
+    await assert.rejects(readPage({...fragment, assistantPreview: preview}), /Invalid assistant preview/);
+  }
+  const legacyPreview = await readTranscriptPage({thread: async () => fragment});
+  assert.equal(legacyPreview.assistantPreview, undefined);
   console.log("shared paged transcript contracts passed");
 })().catch(error => { console.error(error); process.exitCode = 1; });

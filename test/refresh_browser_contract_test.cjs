@@ -4,6 +4,267 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const ready = import('../conversation/assets/refresh.js');
 
+async function previewFixture(syncOptions) {
+  const {createConversationSync, createTranscriptHistory, readTranscriptPage, transcriptEntryKey} =
+    await import('../conversation/assets/conversation.js');
+  const source = fs.readFileSync(require.resolve('../conversation/assets/conversation.js'), 'utf8');
+  const section = (start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
+  const requests = [];
+  const history = createTranscriptHistory();
+  let newest, sync, rendered;
+  const context = {
+    history, readTranscriptPage, transcriptEntryKey,
+    client: {
+      threadPage: ({cursor}) => new Promise((resolve, reject) => requests.push({cursor, resolve, reject})),
+      thread: () => new Promise((resolve, reject) => requests.push({legacy: true, resolve, reject})),
+    },
+    createConversationSync(options) {
+      newest = options;
+      sync = syncOptions ? createConversationSync({...options, ...syncOptions}) : {scheduleRefresh() {}};
+      return sync;
+    },
+    patchEntries() { rendered = history.displayRows.map(row => row.entry.text); },
+    setTimeout() { return 1; }, clearTimeout() {},
+  };
+  vm.runInNewContext(`
+    let sync, generation = 0, settingsGeneration = 0, entryNodes = new Map(), currentThread, legacy = false;
+    let historyRead = null, historyError = "", historyFailureKind = null, submissionFailure = null;
+    let lastSyncStatus = "", lastThreadStatus = "", destroyed = false, paused = false;
+    let historyRetryTimer = null, metadataRetryTimer = null, historyRetryDelay, metadataRetryDelay;
+    const policy = {}, capabilities = {}, labels = {}, status = {}, connectionStatus = {};
+    const EventSourceClass = undefined, questions = {update() {}};
+    const historyNotice = {begin() {}, success() {}, cancel() {}, failure() {}};
+    const renderHistoryControls = () => {}, applyThreadSettings = () => {};
+    const renderSubmissionFailure = () => {}, acknowledgeRetained = () => {}, renderConnectionStatus = () => {};
+    const refreshPending = () => {}, refreshQueue = () => {};
+    const laneRead = () => ({signal: {aborted: false}, run: call => call(), finish() {}});
+    ${section('  const clearAssistantPreview = () => {\n    if (history.', '  const acknowledgeRetained')}
+    ${section('  const renderThread = ', '  const schedulePending')}
+    ${section('  const runHistoryRead = ', '  loadOlder.addEventListener')}
+    ${section('  sync = createConversationSync({', '  const refresh = () => sync.refresh()')}
+    globalThis.readHistory = kind => runHistoryRead(kind);
+  `, context);
+
+  const durable = {itemId: 'earlier/0', kind: 'agentMessage', text: 'durable'};
+  const partial = {itemId: 'response/0', text: 'partial'};
+  const terminal = {itemId: partial.itemId, kind: 'agentMessage', text: 'terminal'};
+  const page = (entries, assistantPreview) => ({
+    threadId: 'thread', status: 'active', entries, hasOlder: true, olderCursor: 'history-1',
+    ...(assistantPreview ? {assistantPreview} : {}),
+  });
+  const preview = (generation, revision, items = [partial]) => ({generation, revision, items});
+  const begin = () => newest.read(new AbortController().signal);
+  const apply = value => newest.apply(value, {isCurrent: () => true});
+  async function publish(value) {
+    const read = begin();
+    requests.at(-1).resolve(value);
+    apply(await read);
+  }
+  return {history, newest, sync, durable, partial, terminal, page, preview, begin, apply, publish,
+    text: () => rendered, request: () => requests.at(-1), readHistory: context.readHistory};
+}
+
+test('newest preview reads respect authority fences and delayed Older keeps the terminal row', async () => {
+  const {history, newest, durable, partial, terminal, page, preview, begin, apply, publish, text, request, readHistory} = await previewFixture();
+
+  await publish(page([durable], preview('first', 1)));
+  assert.deepEqual(text(), ['durable', 'partial']);
+  const preLoss = begin(), preLossRequest = request();
+  newest.onStateChange({status: 'reconnecting', httpStatus: 403});
+  assert.deepEqual(text(), ['durable']);
+  preLossRequest.resolve(page([durable], preview('first', 2)));
+  apply(await preLoss);
+  assert.deepEqual(text(), ['durable'], 'late newest from before denial stays fenced');
+
+  await publish(page([durable], preview('next', 1)));
+  const preOmission = begin(), preOmissionRequest = request();
+  await publish(page([durable]));
+  preOmissionRequest.resolve(page([durable], preview('next', 2)));
+  apply(await preOmission);
+  assert.deepEqual(text(), ['durable'], 'late newest from before capability loss stays fenced');
+
+  await publish(page([durable], preview('restored', 1)));
+  const preReset = begin(), preResetRequest = request();
+  const reset = readHistory('older');
+  request().reject(Object.assign(new Error('history changed'), {status: 409, code: 'transcript_reset_required'}));
+  await reset;
+  assert.deepEqual(text(), ['durable']);
+  preResetRequest.resolve(page([durable], preview('restored', 2)));
+  apply(await preReset);
+  assert.deepEqual(text(), ['durable'], 'late newest from before reset stays fenced');
+
+  await publish(page([durable], preview('replacement', 1)));
+  const older = readHistory('older'), olderRequest = request();
+  assert.equal(olderRequest.cursor, 'history-1');
+  await publish(page([durable, terminal], preview('replacement', 2, [])));
+  olderRequest.resolve({
+    ...page([{...terminal, text: 'stale terminal'}, durable], preview('replacement', 9)),
+    hasOlder: false, olderCursor: null,
+  });
+  await older;
+  assert.equal(history.displayRows.filter(row => row.entry.itemId === partial.itemId).length, 1);
+  assert.ok(text().includes('terminal'));
+  assert.ok(!text().includes('partial') && !text().includes('stale terminal'));
+});
+
+test('same-thread cursor denial retracts a reaffirmed preview and fences the next in-flight snapshot', async t => {
+  for (const [kind, status] of [['older', 403], ['repair', 401], ['older', 404]]) {
+    await t.test(`${kind} ${status}`, async () => {
+      const {durable, page, preview, begin, apply, publish, text, request, readHistory} = await previewFixture();
+      const current = page([durable], preview('owner', 1));
+      if (kind === 'repair') {
+        await publish(page([{...durable, itemId: 'earliest/0', text: 'earliest'}]));
+      }
+      await publish(current);
+      const older = readHistory(kind), olderRequest = request();
+      assert.equal(olderRequest.cursor, 'history-1');
+      await publish(current);
+      assert.ok(text().includes('partial'));
+      if (status === 404) {
+        await publish({...current, hasOlder: false, olderCursor: null});
+      }
+      const preDenial = begin(), preDenialRequest = request();
+      olderRequest.reject(Object.assign(new Error('conversation unavailable'), {status}));
+      await older;
+      assert.ok(!text().includes('partial'), 'the denial clears before another newest response');
+      preDenialRequest.resolve(page([durable], preview('owner', 2)));
+      apply(await preDenial);
+      assert.ok(!text().includes('partial'), 'the in-flight newest cannot restore the cleared preview');
+    });
+  }
+});
+
+test('a same-source reset retracts a reaffirmed preview and fences the in-flight newest', async t => {
+  for (const kind of ['older', 'repair']) {
+    await t.test(kind, async () => {
+      const {history, durable, page, preview, begin, apply, publish, text, request, readHistory} = await previewFixture();
+      const current = page([durable], preview('owner', 1));
+      if (kind === 'repair') {
+        await publish(page([{...durable, itemId: 'earliest/0', text: 'earliest'}]));
+      }
+      await publish(current);
+      const source = history.previewSourceVersion, freshness = history.previewVersion, repair = history.repairVersion;
+      const old = readHistory(kind), oldRequest = request();
+      assert.equal(oldRequest.cursor, 'history-1');
+      await publish(current);
+      assert.notEqual(history.previewVersion, freshness);
+      if (kind === 'repair') {
+        await publish({...current, hasOlder: false, olderCursor: null});
+        assert.notEqual(history.repairVersion, repair);
+      }
+      assert.equal(history.previewSourceVersion, source);
+      assert.ok(text().includes('partial'));
+      const preReset = begin(), preResetRequest = request();
+      oldRequest.reject(Object.assign(new Error('history changed'), {status: 409, code: 'transcript_reset_required'}));
+      await old;
+      assert.deepEqual(text(), ['durable']);
+      preResetRequest.resolve(page([durable], preview('owner', 2)));
+      apply(await preReset);
+      assert.deepEqual(text(), ['durable'], 'late newest from before the applicable reset stays fenced');
+    });
+  }
+});
+
+test('a reset from a replaced preview generation leaves the current source admitted', async () => {
+  const {history, durable, partial, page, preview, begin, apply, publish, text, request, readHistory} = await previewFixture();
+  await publish(page([durable], preview('original', 9)));
+  const source = history.previewSourceVersion;
+  const older = readHistory('older'), oldRequest = request();
+  await publish(page([durable], preview('replacement', 1, [{...partial, text: 'replacement preview'}])));
+  assert.notEqual(history.previewSourceVersion, source);
+  const current = begin(), currentRequest = request();
+  oldRequest.reject(Object.assign(new Error('previous source changed'), {status: 409, code: 'transcript_reset_required'}));
+  await older;
+  assert.deepEqual(text(), ['durable', 'replacement preview']);
+  currentRequest.resolve(page([durable], preview('replacement', 2, [{...partial, text: 'fresh replacement preview'}])));
+  apply(await current);
+  assert.deepEqual(text(), ['durable', 'fresh replacement preview']);
+});
+
+test('a same-generation reconnect keeps a pending Older reset applicable', async t => {
+  const streams = [];
+  const {sync, durable, page, preview, text, request, readHistory} = await previewFixture({
+    eventsPath: '/events',
+    EventSource: class {
+      constructor() { streams.push(this); }
+      addEventListener() {}
+      close() {}
+    },
+    setTimeout: () => ({}), clearTimeout() {},
+  });
+  t.after(() => sync.destroy());
+  const current = page([durable], preview('owner', 1));
+  async function reaffirm() {
+    const newest = sync.refresh();
+    await Promise.resolve();
+    assert.equal(request().cursor, undefined);
+    request().resolve(current);
+    assert.equal(await newest, true);
+    assert.deepEqual(text(), ['durable', 'partial']);
+  }
+  streams[0].onopen();
+  await reaffirm();
+  const older = readHistory('older'), oldRequest = request();
+  assert.equal(oldRequest.cursor, 'history-1');
+
+  streams[0].onerror();
+  assert.deepEqual(text(), ['durable'], 'an SSE error clears the display');
+  sync.retry();
+  assert.equal(streams.length, 2);
+  streams[1].onopen();
+  await reaffirm();
+
+  const lateNewest = sync.refresh();
+  await Promise.resolve();
+  const lateRequest = request();
+  assert.equal(lateRequest.cursor, undefined);
+  oldRequest.reject(Object.assign(new Error('history changed'), {status: 409, code: 'transcript_reset_required'}));
+  await older;
+  assert.deepEqual(text(), ['durable'], 'the pending Older still owns the same source');
+  lateRequest.resolve(page([durable], preview('owner', 2)));
+  await lateNewest;
+  assert.deepEqual(text(), ['durable'], 'the pre-reset newest response cannot restore the preview');
+});
+
+test('cursor expiry only retires the cursor', async () => {
+  const {history, durable, page, preview, publish, text, request, readHistory} = await previewFixture();
+  await publish(page([durable], preview('owner', 1)));
+  const older = readHistory('older');
+  request().reject(Object.assign(new Error('older cursor expired'), {status: 409, code: 'transcript_cursor_expired'}));
+  await older;
+  assert.equal(history.hasOlder, false);
+  assert.deepEqual(text(), ['durable', 'partial']);
+});
+
+test('a late denial for a replaced thread leaves the new thread preview intact', async () => {
+  const {durable, page, preview, publish, text, request, readHistory} = await previewFixture();
+  await publish(page([durable], preview('first', 1)));
+  const older = readHistory('older'), oldRequest = request();
+  await publish({...page([durable], preview('second', 1)), threadId: 'replacement'});
+  oldRequest.reject(Object.assign(new Error('previous thread denied'), {status: 403}));
+  await older;
+  assert.deepEqual(text(), ['durable', 'partial']);
+});
+
+test('newest 404 retracts the preview before the legacy read completes', async () => {
+  const {durable, page, preview, begin, apply, publish, text, request} = await previewFixture();
+  await publish(page([durable], preview('owner', 1)));
+  assert.deepEqual(text(), ['durable', 'partial']);
+  const stale = begin(), staleRequest = request();
+  const fallback = begin();
+  request().reject(Object.assign(new Error('page unavailable'), {status: 404}));
+  await new Promise(resolve => setImmediate(resolve));
+  const legacyRequest = request();
+  assert.ok(legacyRequest.legacy);
+  assert.deepEqual(text(), ['durable'], 'partial text is removed while legacy authorization is pending');
+  staleRequest.resolve(page([durable], preview('owner', 2)));
+  apply(await stale);
+  assert.deepEqual(text(), ['durable']);
+  legacyRequest.resolve(page([{...durable, text: 'legacy result'}]));
+  apply(await fallback);
+  assert.deepEqual(text(), ['legacy result']);
+});
+
 async function fixture(t) {
   const {createRefreshNotice} = await ready;
   let at = 100_000, sequence = 0, latest;

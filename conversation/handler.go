@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/aither64/codex-web/conversation/backend"
@@ -338,11 +339,24 @@ func (handler *Handler) serveOperation(
 			handler.serverError(response, request, errors.New("page reader returned invalid transcript"))
 			return
 		}
+		if cursor != "" {
+			page.AssistantPreview = nil
+		} else if page.AssistantPreview != nil && !validAssistantPreview(page.AssistantPreview) {
+			handler.serverError(response, request, errors.New("page reader returned invalid assistant preview"))
+			return
+		}
 		if target.TransformTranscript != nil {
 			target.TransformTranscript(&page.Transcript)
 		}
 		if target.PresentTranscript != nil {
 			target.PresentTranscript(&page.Transcript)
+			if preview := presentAssistantPreview(page, target.PresentTranscript); preview != nil {
+				writeJSON(response, http.StatusOK, struct {
+					backend.TranscriptPage
+					AssistantPreview *assistantPreviewPresentation `json:"assistantPreview"`
+				}{page, preview})
+				return
+			}
 		}
 		writeJSON(response, http.StatusOK, page)
 	case "provider":
@@ -511,6 +525,74 @@ func (handler *Handler) serveOperation(
 		}
 		http.NotFound(response, request)
 	}
+}
+
+const assistantPreviewMaxBytes = 512 << 10
+
+func validAssistantPreview(preview *backend.AssistantPreview) bool {
+	if len(preview.Generation) > 128 || !pageCursorPattern.MatchString(preview.Generation) ||
+		preview.Revision == 0 || preview.Revision > (1<<53)-1 || preview.Items == nil || len(preview.Items) > 100 {
+		return false
+	}
+	seen := make(map[string]bool, len(preview.Items))
+	for _, item := range preview.Items {
+		if item.ItemID == "" || len(item.ItemID) > 256 || !utf8.ValidString(item.ItemID) ||
+			strings.IndexFunc(item.ItemID, unicode.IsControl) >= 0 || seen[item.ItemID] ||
+			len(item.Text) > 16<<10 || !utf8.ValidString(item.Text) {
+			return false
+		}
+		seen[item.ItemID] = true
+	}
+	encoded, err := json.Marshal(preview)
+	return err == nil && len(encoded) <= assistantPreviewMaxBytes
+}
+
+type assistantPreviewPresentation struct {
+	*backend.AssistantPreview
+	Items []assistantPreviewItemPresentation `json:"items"`
+}
+
+type assistantPreviewItemPresentation struct {
+	backend.AssistantPreviewItem
+	HTML string `json:"html,omitempty"`
+}
+
+func presentAssistantPreview(page backend.TranscriptPage, present func(*backend.Transcript)) *assistantPreviewPresentation {
+	preview := page.AssistantPreview
+	if preview == nil || len(preview.Items) == 0 {
+		return nil
+	}
+	// Present a separate assistant-only projection. Only the trusted host's
+	// sanitized HTML may decorate the producer's original text and identity.
+	transcript := page.Transcript
+	transcript.Entries = make([]backend.TranscriptEntry, len(preview.Items))
+	for index, item := range preview.Items {
+		text := item.Text
+		if item.Clipped {
+			text += "…"
+		}
+		transcript.Entries[index] = backend.TranscriptEntry{Kind: "agentMessage", ItemID: item.ItemID, Text: text}
+	}
+	present(&transcript)
+	if len(transcript.Entries) != len(preview.Items) {
+		return nil
+	}
+	result := &assistantPreviewPresentation{
+		AssistantPreview: preview,
+		Items:            make([]assistantPreviewItemPresentation, len(preview.Items)),
+	}
+	for index, item := range preview.Items {
+		entry := transcript.Entries[index]
+		if entry.ItemID != item.ItemID || entry.Kind != "agentMessage" || entry.TurnID != "" {
+			return nil
+		}
+		result.Items[index] = assistantPreviewItemPresentation{AssistantPreviewItem: item, HTML: entry.HTML}
+	}
+	encoded, err := json.Marshal(result)
+	if err != nil || len(encoded) > assistantPreviewMaxBytes {
+		return nil
+	}
+	return result
 }
 
 func (handler *Handler) send(response http.ResponseWriter, request *http.Request, target BackendTarget) {
