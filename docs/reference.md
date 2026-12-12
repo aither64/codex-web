@@ -1261,6 +1261,9 @@ The target contains:
 - `Capabilities`: the application's authorization grants, with its shared
   `MutationLock` and optional `Release` callback. Support and permission are
   checked separately. Unsupported neutral operations fail before dispatch.
+- Optional `LookupSend`: an application-authorized passive reconciliation
+  callback for the original `retry:true` message attempt. Its presence does
+  not authorize fresh input.
 - Optional model catalog, transcript presentation and attachment-preparation
   hooks, plus the existing application-owned retry providers.
 
@@ -1288,14 +1291,26 @@ may be retryable. Empty or unrecognized outcomes fail without granting resend
 permission. The handler supplies no deduplication or recovery store; the
 adapter must preserve immutable input and its original receipt across restarts.
 
+When a target sets `BackendTarget.LookupSend`, the handler routes every
+`retry:true` message to that callback, even when `Capabilities.Send` is false. A
+retry requires nonempty text without attachments or a delivery mode. The
+handler rejects other retry shapes before preparing attachments or calling
+either operation. A failed lookup never falls through to `Operations.Send`. For
+a direct text message or its retry, `Accepted` requires a receipt for the same
+browser attempt. The handler returns the receipt as supplied. `Pending` returns
+`409 message_pending` with that attempt ID and an empty delivery mode. Targets
+that omit `LookupSend` keep their existing send and retry behavior.
+
 Backends that advertise `InputDelivery` accept `delivery: "steer"` or
 `delivery: "followUp"` on message requests. Omitting `delivery` preserves the
 backend's existing send behavior. A `409 message_pending` response with
 `pending: true`, the original `clientUserMessageId` and matching `delivery`
 confirms that the native runtime queued the input. It does not confirm delivery
 or supply a turn ID. Keep the original message ID, text, attachments and delivery
-mode while the adapter reconciles the pending operation. For these modes, a retry
-enquires about that original operation and never enqueues it again.
+mode while the adapter reconciles the pending operation. On targets without
+`LookupSend`, a retry with a delivery mode checks the original operation without
+queuing it again. Targets with `LookupSend` reject retries that specify a
+delivery mode.
 
 `Page`, `Respond`, `PendingRevision`, `QueueCompletion` and `Activity` are
 separate optional groups. Missing paging returns 501; missing activity returns

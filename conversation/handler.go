@@ -596,11 +596,13 @@ func presentAssistantPreview(page backend.TranscriptPage, present func(*backend.
 }
 
 func (handler *Handler) send(response http.ResponseWriter, request *http.Request, target BackendTarget) {
-	if request.Method != http.MethodPost || !target.Capabilities.Send {
+	if request.Method != http.MethodPost || (!target.Capabilities.Send && target.LookupSend == nil) {
 		handler.rejectOperation(response, request)
 		return
 	}
-	if !handler.requireSupport(response, request, target.Operations.Send != nil) {
+	// Targets without the passive grant retain the historical pre-decode
+	// support check and response ordering.
+	if target.LookupSend == nil && !handler.requireSupport(response, request, target.Operations.Send != nil) {
 		return
 	}
 
@@ -614,11 +616,27 @@ func (handler *Handler) send(response http.ResponseWriter, request *http.Request
 	if !handler.decode(response, request, &body) {
 		return
 	}
+	lookup := body.Retry && target.LookupSend != nil
+	if !lookup {
+		if !target.Capabilities.Send {
+			handler.rejectOperation(response, request)
+			return
+		}
+		if !handler.requireSupport(response, request, target.Operations.Send != nil) {
+			return
+		}
+	}
 	message := strings.TrimSpace(body.Message)
 	body.ClientUserMessageID = strings.TrimSpace(body.ClientUserMessageID)
 	if (message == "" && len(body.AttachmentIDs) == 0) || len([]byte(message)) > handler.maxMessageBytes ||
 		!browserAttemptPattern.MatchString(body.ClientUserMessageID) {
 		writeError(response, http.StatusBadRequest, "message and browser attempt ID are invalid")
+		return
+	}
+	// The passive retry grant is text-only. Once selected it never falls
+	// through to attachment preparation, native delivery or a fresh Sender.
+	if lookup && (len(body.AttachmentIDs) != 0 || body.Delivery != "") {
+		handler.rejectOperation(response, request)
 		return
 	}
 	// Mode validation precedes attachment preparation: unsupported modes cannot
@@ -631,11 +649,13 @@ func (handler *Handler) send(response http.ResponseWriter, request *http.Request
 		writeError(response, http.StatusForbidden, "native input delivery is unavailable")
 		return
 	}
-	var prepareErr error
-	message, prepareErr = handler.prepareAttachments(request.Context(), target, "send", body.ClientUserMessageID, message, body.AttachmentIDs)
-	if prepareErr != nil {
-		uploadError(response, prepareErr)
-		return
+	if !lookup {
+		var prepareErr error
+		message, prepareErr = handler.prepareAttachments(request.Context(), target, "send", body.ClientUserMessageID, message, body.AttachmentIDs)
+		if prepareErr != nil {
+			uploadError(response, prepareErr)
+			return
+		}
 	}
 	if err := request.Context().Err(); err != nil {
 		handler.serverError(response, request, err)
@@ -658,16 +678,28 @@ func (handler *Handler) send(response http.ResponseWriter, request *http.Request
 			}
 		}()
 	}
-	result, err := target.Operations.Send.Send(ctx, target.Identity, backend.SendRequest{
+	dispatch := target.LookupSend
+	if !lookup {
+		dispatch = target.Operations.Send.Send
+	}
+	result, err := dispatch(ctx, target.Identity, backend.SendRequest{
 		Message: message, ClientUserMessageID: body.ClientUserMessageID, Retry: body.Retry, Delivery: body.Delivery,
 	})
 	if result.Outcome == backend.Accepted && err == nil {
+		if target.LookupSend != nil && result.Receipt.ClientUserMessageID != body.ClientUserMessageID {
+			handler.sendError(response, request, backend.SendResult{}, errors.New("send result returned a mismatched receipt"))
+			return
+		}
 		writeJSON(response, http.StatusAccepted, result.Receipt)
 		return
 	}
-	if result.Outcome == backend.Pending && err == nil && body.Delivery != "" {
+	if result.Outcome == backend.Pending && err == nil && (target.LookupSend != nil || body.Delivery != "") {
+		message := "Message is queued for native delivery."
+		if body.Delivery == "" {
+			message = "Message delivery is pending."
+		}
 		writeJSON(response, http.StatusConflict, map[string]any{
-			"error": "Message is queued for native delivery.", "code": "message_pending", "pending": true,
+			"error": message, "code": "message_pending", "pending": true,
 			"clientUserMessageId": body.ClientUserMessageID, "delivery": body.Delivery,
 		})
 		return
