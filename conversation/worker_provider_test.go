@@ -110,6 +110,15 @@ func providerHTTP(h http.Handler, method, route, body string) *httptest.Response
 	return w
 }
 
+func workerProviderChangeFixture(t *testing.T, body string) backend.WorkerProviderChange {
+	t.Helper()
+	var change backend.WorkerProviderChange
+	if err := json.Unmarshal([]byte(body), &change); err != nil {
+		t.Fatal(err)
+	}
+	return change
+}
+
 func TestWorkerProviderSharedConsumer(t *testing.T) {
 	for _, legacy := range []bool{false, true} {
 		t.Run(map[bool]string{false: "neutral", true: "legacy"}[legacy], func(t *testing.T) {
@@ -148,6 +157,130 @@ func TestWorkerProviderSharedConsumer(t *testing.T) {
 				t.Fatal("duplicate lookup bypassed current authorization", w.Code)
 			}
 		})
+	}
+}
+
+func TestWorkerProviderExplicitOnlyState(t *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		t.Run(map[bool]string{false: "neutral", true: "legacy"}[legacy], func(t *testing.T) {
+			h, p, _, _ := workerProviderHandler(t, legacy)
+			p.state = backend.WorkerProviderState{Revision: "rev:explicit", ProviderID: "subscription",
+				DefaultProviderID: "", Inherited: false, Model: "target", ReasoningEffort: "xhigh"}
+			w := providerHTTP(h, http.MethodGet, "worker-provider", "")
+			if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"defaultProviderId":""`) ||
+				!strings.Contains(w.Body.String(), `"choices":[]`) {
+				t.Fatalf("explicit-only read = %d %s", w.Code, w.Body.String())
+			}
+			if w := providerHTTP(h, http.MethodGet, "worker-provider/models?providerId=subscription", ""); w.Code != http.StatusOK || p.modelFor != "subscription" {
+				t.Fatalf("explicit-only catalog = %d %s", w.Code, w.Body.String())
+			}
+		})
+	}
+}
+
+func TestWorkerProviderExplicitOnlyStateRejectsContradictions(t *testing.T) {
+	base := backend.WorkerProviderState{Revision: "rev:explicit", ProviderID: "subscription",
+		DefaultProviderID: "", Model: "target", ReasoningEffort: "xhigh"}
+	tests := map[string]func(*backend.WorkerProviderState){
+		"inherited":        func(state *backend.WorkerProviderState) { state.Inherited = true },
+		"missing provider": func(state *backend.WorkerProviderState) { state.ProviderID = "" },
+		"missing model":    func(state *backend.WorkerProviderState) { state.Model = "" },
+		"missing effort":   func(state *backend.WorkerProviderState) { state.ReasoningEffort = "" },
+		"duplicate choice": func(state *backend.WorkerProviderState) {
+			state.Choices = []backend.ProviderChoice{{ID: "subscription", Label: "One"}, {ID: "subscription", Label: "Two"}}
+		},
+	}
+	for name, change := range tests {
+		t.Run(name, func(t *testing.T) {
+			for _, legacy := range []bool{false, true} {
+				h, p, _, _ := workerProviderHandler(t, legacy)
+				p.state = base
+				change(&p.state)
+				if w := providerHTTP(h, http.MethodGet, "worker-provider", ""); w.Code != http.StatusServiceUnavailable {
+					t.Fatalf("legacy=%t contradictory state = %d %s", legacy, w.Code, w.Body.String())
+				}
+			}
+		})
+	}
+	// Nonempty defaults retain the established unknown-settings contract.
+	for _, legacy := range []bool{false, true} {
+		h, p, _, _ := workerProviderHandler(t, legacy)
+		p.state.Model, p.state.ReasoningEffort = "", ""
+		if w := providerHTTP(h, http.MethodGet, "worker-provider", ""); w.Code != http.StatusOK {
+			t.Fatalf("legacy=%t nonempty default rejected unknown settings: %d %s", legacy, w.Code, w.Body.String())
+		}
+	}
+}
+
+func TestWorkerProviderExplicitOnlyCompletedReceipt(t *testing.T) {
+	matching := `{"operationId":"` + providerAttempt + `","expectedRevision":"rev:one","providerId":"subscription","model":"target","reasoningEffort":"xhigh"}`
+	omitted := `{"operationId":"` + providerAttempt + `","expectedRevision":"rev:one","providerId":"subscription"}`
+	noOp := `{"operationId":"` + providerAttempt + `","expectedRevision":"rev:one","providerId":"shared"}`
+	for name, fixture := range map[string]struct {
+		body    string
+		applied backend.WorkerProviderState
+	}{
+		"matching":            {matching, backend.WorkerProviderState{Revision: "rev:two", ProviderID: "subscription", Model: "target", ReasoningEffort: "xhigh"}},
+		"omitted settings":    {omitted, backend.WorkerProviderState{Revision: "rev:two", ProviderID: "subscription", Model: "target", ReasoningEffort: "xhigh"}},
+		"same revision no-op": {noOp, backend.WorkerProviderState{Revision: "rev:one", ProviderID: "shared", Model: "old", ReasoningEffort: "xhigh"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, legacy := range []bool{false, true} {
+				h, p, _, _ := workerProviderHandler(t, legacy)
+				applied := fixture.applied
+				applied.DefaultProviderID, applied.Inherited = "", false
+				change := workerProviderChangeFixture(t, fixture.body)
+				p.operation = &backend.WorkerProviderOperation{OperationID: providerAttempt, State: "completed", Requested: change, Applied: &applied}
+				for _, call := range []struct{ method, route, body string }{
+					{http.MethodPost, "worker-provider", fixture.body},
+					{http.MethodGet, "worker-provider/operation?operationId=" + providerAttempt, ""},
+				} {
+					w := providerHTTP(h, call.method, call.route, call.body)
+					if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"defaultProviderId":""`) || p.effects != 0 {
+						t.Fatalf("legacy=%t %s explicit receipt = %d %s", legacy, call.method, w.Code, w.Body.String())
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestWorkerProviderExplicitOnlyCompletedReceiptRejectsContradictions(t *testing.T) {
+	for name, body := range map[string]string{
+		"inherit":           `{"operationId":"` + providerAttempt + `","expectedRevision":"rev:one","inherit":true}`,
+		"provider mismatch": `{"operationId":"` + providerAttempt + `","expectedRevision":"rev:one","providerId":"shared"}`,
+		"model mismatch":    `{"operationId":"` + providerAttempt + `","expectedRevision":"rev:one","providerId":"subscription","model":"other"}`,
+		"effort mismatch":   `{"operationId":"` + providerAttempt + `","expectedRevision":"rev:one","providerId":"subscription","reasoningEffort":"low"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, legacy := range []bool{false, true} {
+				h, p, _, _ := workerProviderHandler(t, legacy)
+				change := workerProviderChangeFixture(t, body)
+				applied := backend.WorkerProviderState{Revision: "rev:two", ProviderID: "subscription",
+					DefaultProviderID: "", Model: "target", ReasoningEffort: "xhigh"}
+				p.operation = &backend.WorkerProviderOperation{OperationID: providerAttempt, State: "completed", Requested: change, Applied: &applied}
+				for _, call := range []struct{ method, route, body string }{
+					{http.MethodPost, "worker-provider", body},
+					{http.MethodGet, "worker-provider/operation?operationId=" + providerAttempt, ""},
+				} {
+					if w := providerHTTP(h, call.method, call.route, call.body); w.Code != http.StatusServiceUnavailable || p.effects != 0 {
+						t.Fatalf("legacy=%t %s contradiction = %d %s", legacy, call.method, w.Code, w.Body.String())
+					}
+				}
+			}
+		})
+	}
+	// Preserve the existing shared allowance for a failed operation that still
+	// reports a committed destination. The private adapter is stricter and does
+	// not emit Applied for this state.
+	h, p, _, _ := workerProviderHandler(t, false)
+	body := `{"operationId":"` + providerAttempt + `","expectedRevision":"rev:one","providerId":"shared"}`
+	change := workerProviderChangeFixture(t, body)
+	applied := backend.WorkerProviderState{Revision: "rev:two", ProviderID: "subscription",
+		DefaultProviderID: "", Model: "target", ReasoningEffort: "xhigh"}
+	p.operation = &backend.WorkerProviderOperation{OperationID: providerAttempt, State: "failed", Requested: change, Applied: &applied}
+	if w := providerHTTP(h, http.MethodGet, "worker-provider/operation?operationId="+providerAttempt, ""); w.Code != http.StatusOK {
+		t.Fatalf("failed committed destination lost existing allowance: %d %s", w.Code, w.Body.String())
 	}
 }
 

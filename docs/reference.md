@@ -1469,6 +1469,11 @@ defaults affecting inheritance. A binding counter alone is insufficient.
 Read results may omit an unavailable current provider from the choices without
 pretending another provider is selected.
 
+An empty `defaultProviderId` means the worker requires an explicit provider. In
+this case `inherited` must be false, and `providerId`, `model` and
+`reasoningEffort` must each contain a nonblank value. The handler supplies no
+defaults.
+
 A change contains a stable UUID `operationId`, `expectedRevision` and either
 `providerId` or `inherit: true`. Optional `model` and `reasoningEffort` are pointer
 fields in Go: omission preserves the authoritative current value, while explicit
@@ -1502,6 +1507,12 @@ Acceptance is not completion. Failure or cancellation does not imply rollback;
 retain any committed destination and expose ordinary recovery. Once native intent
 exists, lost HTTP acknowledgement keeps the same operation ID and immutable
 request; it never authorizes a replacement switch.
+
+When `applied.defaultProviderId` is empty, a completed operation must have the
+same provider ID in `requested` and `applied`. Any model or reasoning effort in
+`requested` must also match `applied`. For omitted settings, the adapter
+verifies the applied values against the settings it recorded for the original
+request. Leave those fields out of `requested`.
 
 `backend.WorkerProviderError` maps bounded pre-admission dispositions
 `stale_revision`/`operation_conflict` to 409, `invalid_target` to 400,
