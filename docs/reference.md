@@ -115,6 +115,24 @@ default. Native continuation may start. This is not CAS against other native
 clients, and an unknown write outcome must not be replayed automatically.
 No automatic-setting or agent-intent policy is implemented by this contract.
 
+`backend.Operations.GoalDirectory` is a separate, optional backend-neutral
+reader for multiple goals. It neither implies nor replaces the singleton
+`GoalRead` operation, and the directory operation has no HTTP route. A consumer
+must hold its explicit goal-read grant and resolve the trusted `backend.Identity`
+on every call. The adapter returns an opaque observation scope and opaque page
+continuations; later pages and selected objective, blocker or wait reads remain
+bound to that identity, generation and scope. Page reads never fetch fields.
+
+Directory rows retain exact 32-character lowercase hexadecimal IDs, six closed
+lifecycle statuses, positive wording revisions, nonnegative turn counts, lock
+state and nullable lineage. Pages contain at most 64 rows. Objective is literal
+UTF-8 up to 1 MiB; blocker and wait are independently nullable and up to 64 KiB
+when present. No budget, accounting, timestamps or synthetic current goal are
+projected. Errors distinguish disabled, unsupported, unavailable, stale scope
+and a missing ID. Only a successful non-nil empty first page proves an empty
+directory; stale observations restart at page one without falling back to the
+singleton reader.
+
 `CodexGoalOperations(reader, writer, stopper, turns)` constructs only those
 optional groups from supplied scoped native providers. Applications keep their
 existing verifier, current thread/generation admission and mutation lock. Supply
