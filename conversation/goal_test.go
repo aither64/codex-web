@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -62,6 +64,377 @@ func goalRequest(h *Handler, method, path, body string) *httptest.ResponseRecord
 	h.ServeHTTP(w, r)
 	return w
 }
+
+type goalDirectoryFixture struct {
+	want                  backend.Identity
+	pages                 map[backend.GoalDirectoryContinuation]backend.GoalDirectoryPage
+	pageErr, fieldErr     error
+	fieldValue            *string
+	pageCalls, fieldCalls int
+	continuations         []backend.GoalDirectoryContinuation
+	cancel                func()
+}
+
+func (fixture *goalDirectoryFixture) Verify(_ context.Context, identity backend.Identity) error {
+	if identity != fixture.want {
+		return errors.New("wrong trusted identity")
+	}
+	return nil
+}
+
+func (fixture *goalDirectoryFixture) ReadGoalPage(_ context.Context, identity backend.Identity, continuation backend.GoalDirectoryContinuation) (backend.GoalDirectoryPage, error) {
+	fixture.pageCalls++
+	fixture.continuations = append(fixture.continuations, continuation)
+	if identity != fixture.want {
+		return backend.GoalDirectoryPage{}, backend.ErrGoalUnavailable
+	}
+	if fixture.cancel != nil {
+		fixture.cancel()
+	}
+	if fixture.pageErr != nil {
+		return backend.GoalDirectoryPage{}, fixture.pageErr
+	}
+	page, ok := fixture.pages[continuation]
+	if !ok {
+		return backend.GoalDirectoryPage{}, backend.ErrGoalStale
+	}
+	return page, nil
+}
+
+func (fixture *goalDirectoryFixture) ReadGoalField(_ context.Context, identity backend.Identity, scope backend.GoalDirectoryScope, id string, field backend.GoalDirectoryField) (*string, error) {
+	fixture.fieldCalls++
+	if identity != fixture.want || scope != "scope_one" || id != goalDirectoryTestID(1) {
+		return nil, backend.ErrGoalStale
+	}
+	if fixture.cancel != nil {
+		fixture.cancel()
+	}
+	if fixture.fieldErr != nil {
+		return nil, fixture.fieldErr
+	}
+	return fixture.fieldValue, nil
+}
+
+func goalDirectoryTestID(value int) string { return fmt.Sprintf("%032x", value) }
+
+func goalDirectoryTestPage(count, offset int) []backend.GoalDirectoryEntry {
+	rows := make([]backend.GoalDirectoryEntry, count)
+	for i := range rows {
+		rows[i] = backend.GoalDirectoryEntry{
+			ID: goalDirectoryTestID(offset + i + 1), Status: backend.GoalDirectoryActive,
+			Revision: int64(i) + 1, Turns: int64(i), Locked: i%2 == 0,
+		}
+	}
+	return rows
+}
+
+func goalDirectoryHandler(t *testing.T, fixture *goalDirectoryFixture, presenter func(context.Context, backend.Identity, backend.GoalDirectoryScope, string, backend.GoalDirectoryField, *string) (*string, error)) (*Handler, *bytes.Buffer) {
+	t.Helper()
+	output := new(bytes.Buffer)
+	handler, err := NewBackendHandler(BackendOptions{
+		AllowedOrigins: []string{"https://example.test"}, Logger: log.New(output, "", 0),
+		Resolver: BackendResolverFunc(func(context.Context, ResolveRequest) (BackendTarget, error) {
+			return BackendTarget{
+				Identity: fixture.want, Operations: backend.Operations{Verify: fixture, GoalDirectory: fixture},
+				Capabilities: Capabilities{GoalRead: true}, PresentGoalField: presenter,
+			}, nil
+		}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return handler, output
+}
+
+func TestGoalDirectoryHTTPPagesAndFields(t *testing.T) {
+	identity := backend.Identity{BackendID: "fixture", ScopeKey: "member", ConversationID: "trusted", Directory: "/workspace", Generation: "one"}
+	first := goalDirectoryTestPage(64, 0)
+	parent, replacement := goalDirectoryTestID(63), goalDirectoryTestID(66)
+	first[0].Revision, first[0].Turns, first[0].Parent, first[0].ReplacedBy = int64(^uint64(0)>>1), 0, &parent, &replacement
+	next := backend.GoalDirectoryContinuation("next_cut")
+	fixture := &goalDirectoryFixture{want: identity, pages: map[backend.GoalDirectoryContinuation]backend.GoalDirectoryPage{
+		"":         {Scope: "scope_one", Goals: first, Next: &next},
+		"next_cut": {Scope: "scope_one", Goals: goalDirectoryTestPage(4, 64)},
+	}}
+	handler, _ := goalDirectoryHandler(t, fixture, nil)
+	firstResponse := goalRequest(handler, http.MethodGet, "goal?view=directory", "")
+	secondResponse := goalRequest(handler, http.MethodGet, "goal?view=directory&cursor=next_cut", "")
+	if firstResponse.Code != http.StatusOK || secondResponse.Code != http.StatusOK ||
+		fixture.pageCalls != 2 || fixture.fieldCalls != 0 ||
+		len(fixture.continuations) != 2 || fixture.continuations[0] != "" || fixture.continuations[1] != "next_cut" {
+		t.Fatalf("pages: first=%d second=%d calls=%d continuations=%v", firstResponse.Code, secondResponse.Code, fixture.pageCalls, fixture.continuations)
+	}
+	var firstWire struct {
+		Scope string `json:"scope"`
+		Goals []struct {
+			ID, Status, Revision, Turns string
+			Locked                      bool
+			Parent, ReplacedBy          *string
+		} `json:"goals"`
+		Next *string `json:"next"`
+	}
+	var secondWire struct {
+		Scope string             `json:"scope"`
+		Goals []goalDirectoryRow `json:"goals"`
+		Next  *string            `json:"next"`
+	}
+	if json.Unmarshal(firstResponse.Body.Bytes(), &firstWire) != nil || json.Unmarshal(secondResponse.Body.Bytes(), &secondWire) != nil ||
+		firstWire.Scope != "scope_one" || len(firstWire.Goals) != 64 || firstWire.Next == nil || *firstWire.Next != "next_cut" ||
+		firstWire.Goals[0].Revision != "9223372036854775807" || firstWire.Goals[0].Turns != "0" ||
+		firstWire.Goals[0].Parent == nil || *firstWire.Goals[0].Parent != parent ||
+		firstWire.Goals[0].ReplacedBy == nil || *firstWire.Goals[0].ReplacedBy != replacement ||
+		secondWire.Scope != "scope_one" || len(secondWire.Goals) != 4 || secondWire.Next != nil {
+		t.Fatalf("invalid directory wire: first=%s second=%s", firstResponse.Body, secondResponse.Body)
+	}
+
+	objective := " literal objective \n"
+	fixture.fieldValue = &objective
+	presentedCalls := 0
+	handler, _ = goalDirectoryHandler(t, fixture, func(_ context.Context, got backend.Identity, scope backend.GoalDirectoryScope, id string, field backend.GoalDirectoryField, value *string) (*string, error) {
+		presentedCalls++
+		if got != identity || scope != "scope_one" || id != goalDirectoryTestID(1) || field != backend.GoalDirectoryObjective || value == nil || *value != objective {
+			t.Fatal("presenter received the wrong selection")
+		}
+		projection := "approved objective"
+		return &projection, nil
+	})
+	fieldResponse := goalRequest(handler, http.MethodGet, "goal?view=directory&scope=scope_one&id="+goalDirectoryTestID(1)+"&field=objective", "")
+	if fieldResponse.Code != http.StatusOK || presentedCalls != 1 || fixture.fieldCalls != 1 ||
+		fieldResponse.Body.String() != `{"scope":"scope_one","id":"`+goalDirectoryTestID(1)+`","field":"objective","value":"approved objective"}`+"\n" {
+		t.Fatalf("field response=%d %s calls=%d/%d", fieldResponse.Code, fieldResponse.Body, fixture.fieldCalls, presentedCalls)
+	}
+
+	fixture.fieldValue = nil
+	handler, _ = goalDirectoryHandler(t, fixture, func(_ context.Context, _ backend.Identity, _ backend.GoalDirectoryScope, _ string, field backend.GoalDirectoryField, value *string) (*string, error) {
+		if field != backend.GoalDirectoryWaitFor || value != nil {
+			t.Fatal("nullable wait was not preserved")
+		}
+		return nil, nil
+	})
+	nullResponse := goalRequest(handler, http.MethodGet, "goal?view=directory&scope=scope_one&id="+goalDirectoryTestID(1)+"&field=wait_for", "")
+	if nullResponse.Code != http.StatusOK || !strings.Contains(nullResponse.Body.String(), `"value":null`) {
+		t.Fatal(nullResponse.Code, nullResponse.Body.String())
+	}
+
+	detail := "private blocker"
+	fixture.fieldValue = &detail
+	handler, _ = goalDirectoryHandler(t, fixture, func(_ context.Context, _ backend.Identity, _ backend.GoalDirectoryScope, _ string, field backend.GoalDirectoryField, value *string) (*string, error) {
+		if field != backend.GoalDirectoryBlocker || value == nil || *value != detail {
+			t.Fatal("non-null blocker was not preserved through presentation")
+		}
+		redacted := "approved blocker"
+		return &redacted, nil
+	})
+	detailResponse := goalRequest(handler, http.MethodGet, "goal?view=directory&scope=scope_one&id="+goalDirectoryTestID(1)+"&field=blocker", "")
+	if detailResponse.Code != http.StatusOK || !strings.Contains(detailResponse.Body.String(), `"value":"approved blocker"`) || strings.Contains(detailResponse.Body.String(), detail) {
+		t.Fatal(detailResponse.Code, detailResponse.Body.String())
+	}
+}
+
+func TestGoalDirectoryHTTPPresenterPreservesOptionalNullness(t *testing.T) {
+	identity := backend.Identity{BackendID: "fixture", ScopeKey: "member", ConversationID: "trusted", Directory: "/workspace", Generation: "one"}
+	for _, field := range []backend.GoalDirectoryField{backend.GoalDirectoryBlocker, backend.GoalDirectoryWaitFor} {
+		for _, rawNil := range []bool{false, true} {
+			name := string(field) + "/text_to_null"
+			original := "private detail"
+			var value *string = &original
+			if rawNil {
+				name = string(field) + "/null_to_text"
+				value = nil
+			}
+			t.Run(name, func(t *testing.T) {
+				fixture := &goalDirectoryFixture{want: identity, fieldValue: value}
+				presented := "approved detail"
+				handler, _ := goalDirectoryHandler(t, fixture, func(_ context.Context, _ backend.Identity, _ backend.GoalDirectoryScope, _ string, gotField backend.GoalDirectoryField, gotValue *string) (*string, error) {
+					if gotField != field || (gotValue == nil) != rawNil {
+						t.Fatal("presenter received the wrong optional field")
+					}
+					if rawNil {
+						return &presented, nil
+					}
+					return nil, nil
+				})
+				response := goalRequest(handler, http.MethodGet, "goal?view=directory&scope=scope_one&id="+goalDirectoryTestID(1)+"&field="+string(field), "")
+				if response.Code != http.StatusServiceUnavailable || fixture.fieldCalls != 1 ||
+					!strings.Contains(response.Body.String(), `"code":"goal_unavailable"`) ||
+					strings.Contains(response.Body.String(), original) || strings.Contains(response.Body.String(), presented) {
+					t.Fatal(response.Code, response.Body.String(), fixture.fieldCalls)
+				}
+			})
+		}
+	}
+}
+
+func TestGoalDirectoryHTTPRejectsInvalidOrUnauthorizedReads(t *testing.T) {
+	identity := backend.Identity{BackendID: "fixture", ScopeKey: "member", ConversationID: "trusted", Directory: "/workspace", Generation: "one"}
+	fixture := &goalDirectoryFixture{want: identity, pages: map[backend.GoalDirectoryContinuation]backend.GoalDirectoryPage{
+		"": {Scope: "scope_one", Goals: []backend.GoalDirectoryEntry{}},
+	}}
+	handler, _ := goalDirectoryHandler(t, fixture, nil)
+	fieldPath := "goal?view=directory&scope=scope_one&id=" + goalDirectoryTestID(1) + "&field=objective"
+	denied := goalRequest(handler, http.MethodGet, fieldPath, "")
+	if denied.Code != http.StatusForbidden || fixture.fieldCalls != 0 || !strings.Contains(denied.Body.String(), "access to this goal field is denied") {
+		t.Fatal(denied.Code, denied.Body.String(), fixture.fieldCalls)
+	}
+
+	for _, path := range []string{
+		"goal?view=directory&view=directory", "goal?view=directory&", "goal?view=directory&unknown=x",
+		"goal?view=directory&cursor=", "goal?view=directory&cursor=bad%2Ftoken",
+		"goal?view=directory&cursor=cut&scope=scope_one&id=" + goalDirectoryTestID(1) + "&field=objective",
+		"goal?view=directory&scope=scope_one&id=ABCDEF0123456789abcdef0123456789&field=objective",
+		"goal?view=directory&scope=scope_one&id=" + goalDirectoryTestID(1) + "&field=unknown",
+		"goal?view=" + strings.Repeat("x", maxGoalDirectoryQueryBytes),
+	} {
+		beforePages, beforeFields := fixture.pageCalls, fixture.fieldCalls
+		response := goalRequest(handler, http.MethodGet, path, "")
+		if response.Code != http.StatusBadRequest || fixture.pageCalls != beforePages || fixture.fieldCalls != beforeFields {
+			t.Fatalf("%s: status=%d page=%d field=%d", path, response.Code, fixture.pageCalls, fixture.fieldCalls)
+		}
+	}
+	bodyResponse := goalRequest(handler, http.MethodGet, "goal?view=directory", "body")
+	if bodyResponse.Code != http.StatusBadRequest || fixture.pageCalls != 0 {
+		t.Fatal(bodyResponse.Code, bodyResponse.Body.String(), fixture.pageCalls)
+	}
+	transferRequest := httptest.NewRequest(http.MethodGet, "/codex/conversations/opaque/goal?view=directory", nil)
+	transferRequest.Header.Set("Origin", "https://example.test")
+	transferRequest.TransferEncoding = []string{"chunked"}
+	transferResponse := httptest.NewRecorder()
+	handler.ServeHTTP(transferResponse, transferRequest)
+	if transferResponse.Code != http.StatusBadRequest || fixture.pageCalls != 0 {
+		t.Fatal(transferResponse.Code, transferResponse.Body.String(), fixture.pageCalls)
+	}
+
+	fixture.pages["empty_cut"] = backend.GoalDirectoryPage{Scope: "scope_one", Goals: []backend.GoalDirectoryEntry{}}
+	repeated := backend.GoalDirectoryContinuation("same_cut")
+	fixture.pages["same_cut"] = backend.GoalDirectoryPage{Scope: "scope_one", Goals: goalDirectoryTestPage(64, 0), Next: &repeated}
+	for _, cursor := range []string{"empty_cut", "same_cut"} {
+		response := goalRequest(handler, http.MethodGet, "goal?view=directory&cursor="+cursor, "")
+		if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), "goal_unavailable") {
+			t.Fatal(cursor, response.Code, response.Body.String())
+		}
+	}
+}
+
+func TestGoalDirectoryHTTPKeepsOutcomesDistinctAndPrivate(t *testing.T) {
+	identity := backend.Identity{BackendID: "fixture", ScopeKey: "member", ConversationID: "trusted", Directory: "/workspace", Generation: "one"}
+	for _, test := range []struct {
+		name string
+		err  error
+		code int
+		want string
+	}{
+		{"disabled", backend.ErrGoalDisabled, 503, "goal_disabled"},
+		{"unavailable", backend.ErrGoalUnavailable, 503, "goal_unavailable"},
+		{"stale", backend.ErrGoalStale, 409, "goal_stale"},
+		{"private", errors.New("private provider credential"), 503, "goal_unavailable"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := &goalDirectoryFixture{want: identity, pageErr: test.err}
+			handler, output := goalDirectoryHandler(t, fixture, nil)
+			response := goalRequest(handler, http.MethodGet, "goal?view=directory", "")
+			if response.Code != test.code || !strings.Contains(response.Body.String(), test.want) ||
+				strings.Contains(response.Body.String(), "credential") || strings.Contains(output.String(), "credential") {
+				t.Fatal(response.Code, response.Body.String(), output.String())
+			}
+		})
+	}
+
+	missing := &goalDirectoryFixture{want: identity, fieldErr: backend.ErrGoalMissing}
+	present := func(context.Context, backend.Identity, backend.GoalDirectoryScope, string, backend.GoalDirectoryField, *string) (*string, error) {
+		t.Fatal("missing field reached the presenter")
+		return nil, nil
+	}
+	handler, _ := goalDirectoryHandler(t, missing, present)
+	response := goalRequest(handler, http.MethodGet, "goal?view=directory&scope=scope_one&id="+goalDirectoryTestID(1)+"&field=objective", "")
+	if response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), "goal_missing") {
+		t.Fatal(response.Code, response.Body.String())
+	}
+
+	objective := "private objective"
+	withdrawn := &goalDirectoryFixture{want: identity, fieldValue: &objective}
+	handler, output := goalDirectoryHandler(t, withdrawn, func(context.Context, backend.Identity, backend.GoalDirectoryScope, string, backend.GoalDirectoryField, *string) (*string, error) {
+		return nil, errors.New("private authorization reason")
+	})
+	response = goalRequest(handler, http.MethodGet, "goal?view=directory&scope=scope_one&id="+goalDirectoryTestID(1)+"&field=objective", "")
+	if response.Code != http.StatusForbidden || withdrawn.fieldCalls != 1 ||
+		strings.Contains(response.Body.String(), "private") || strings.Contains(output.String(), "private") {
+		t.Fatal(response.Code, response.Body.String(), output.String())
+	}
+
+	unsupported := &goalDirectoryFixture{want: identity}
+	output = new(bytes.Buffer)
+	handler, err := NewBackendHandler(BackendOptions{AllowedOrigins: []string{"https://example.test"}, Logger: log.New(output, "", 0), Resolver: BackendResolverFunc(func(context.Context, ResolveRequest) (BackendTarget, error) {
+		return BackendTarget{Identity: identity, Operations: backend.Operations{Verify: unsupported}, Capabilities: Capabilities{GoalRead: true}}, nil
+	})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	response = goalRequest(handler, http.MethodGet, "goal?view=directory", "")
+	if response.Code != http.StatusNotImplemented || !strings.Contains(response.Body.String(), "goal_unsupported") {
+		t.Fatal(response.Code, response.Body.String())
+	}
+}
+
+func TestGoalDirectoryHTTPRechecksCancellationBeforePublishing(t *testing.T) {
+	identity := backend.Identity{BackendID: "fixture", ScopeKey: "member", ConversationID: "trusted", Directory: "/workspace", Generation: "one"}
+	request := func(t *testing.T, handler *Handler, ctx context.Context, path string) *httptest.ResponseRecorder {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodGet, "/codex/conversations/opaque/"+path, nil).WithContext(ctx)
+		request.Header.Set("Origin", "https://example.test")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response
+	}
+	assertUnavailable := func(t *testing.T, response *httptest.ResponseRecorder) {
+		t.Helper()
+		if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), `"code":"goal_unavailable"`) {
+			t.Fatal(response.Code, response.Body.String())
+		}
+	}
+
+	for _, test := range []struct {
+		name string
+		err  error
+	}{
+		{name: "page"},
+		{name: "late stale page", err: backend.ErrGoalStale},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			fixture := &goalDirectoryFixture{want: identity, cancel: cancel, pageErr: test.err, pages: map[backend.GoalDirectoryContinuation]backend.GoalDirectoryPage{
+				"": {Scope: "scope_one", Goals: []backend.GoalDirectoryEntry{}},
+			}}
+			handler, _ := goalDirectoryHandler(t, fixture, nil)
+			assertUnavailable(t, request(t, handler, ctx, "goal?view=directory"))
+		})
+	}
+
+	expiredLiteral := "private objective"
+	for _, test := range []struct {
+		name  string
+		err   error
+		value *string
+	}{
+		{name: "late missing field", err: backend.ErrGoalMissing},
+		{name: "expired literal", value: &expiredLiteral},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			fixture := &goalDirectoryFixture{want: identity, cancel: cancel, fieldErr: test.err, fieldValue: test.value}
+			presenterCalls := 0
+			handler, _ := goalDirectoryHandler(t, fixture, func(context.Context, backend.Identity, backend.GoalDirectoryScope, string, backend.GoalDirectoryField, *string) (*string, error) {
+				presenterCalls++
+				return test.value, nil
+			})
+			path := "goal?view=directory&scope=scope_one&id=" + goalDirectoryTestID(1) + "&field=objective"
+			assertUnavailable(t, request(t, handler, ctx, path))
+			if fixture.fieldCalls != 1 || presenterCalls != 0 {
+				t.Fatalf("field reads %d, presenter calls %d", fixture.fieldCalls, presenterCalls)
+			}
+		})
+	}
+}
+
 func TestGoalHTTPOptionalGrantsAndStrictMutation(t *testing.T) {
 	g := goalFixture()
 	expected, _ := json.Marshal(g)

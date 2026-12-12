@@ -265,6 +265,72 @@ export function createTranscriptCopyButton(entry) {
   return button;
 }
 
+const goalDirectoryToken = /^[A-Za-z0-9_-]{1,256}$/;
+const goalDirectoryID = /^[0-9a-f]{32}$/;
+const goalDirectoryStatuses = new Set(["active", "paused", "blocked", "completed", "cancelled", "replaced"]);
+const goalDirectoryFields = new Set(["objective", "blocker", "wait_for"]);
+const signedInt64Max = "9223372036854775807";
+
+function exactObjectKeys(value, expected) {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const actual = Object.keys(value).sort();
+  const wanted = [...expected].sort();
+  return actual.length === wanted.length && actual.every((key, index) => key === wanted[index]);
+}
+
+function validGoalCounter(value, positive = false) {
+  if (typeof value !== "string" || !/^(0|[1-9][0-9]*)$/.test(value) || (positive && value === "0")) return false;
+  return value.length < signedInt64Max.length ||
+    (value.length === signedInt64Max.length && value <= signedInt64Max);
+}
+
+function validGoalLiteral(value, field) {
+  if (value === null) return field !== "objective";
+  if (typeof value !== "string" || value.length === 0 || value.includes("\0")) return false;
+  const limit = field === "objective" ? 1 << 20 : 64 << 10;
+  if (value.length > limit) return false;
+  for (let index = 0; index < value.length; index++) {
+    const unit = value.charCodeAt(index);
+    if (unit >= 0xd800 && unit <= 0xdbff) {
+      const next = value.charCodeAt(++index);
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return false;
+    } else if (unit >= 0xdc00 && unit <= 0xdfff) return false;
+  }
+  return new TextEncoder().encode(value).length <= limit;
+}
+
+function validateGoalPage(payload, cursor) {
+  if (!exactObjectKeys(payload, ["scope", "goals", "next"]) || typeof payload.scope !== "string" ||
+      !goalDirectoryToken.test(payload.scope) ||
+      !Array.isArray(payload.goals) || payload.goals.length > 64 ||
+      !(payload.next === null || typeof payload.next === "string" && goalDirectoryToken.test(payload.next)) ||
+      payload.next !== null && payload.goals.length !== 64 || cursor !== undefined && payload.goals.length === 0 ||
+      cursor !== undefined && payload.next === cursor) {
+    throw new Error("Invalid goal directory response");
+  }
+  const seen = new Set();
+  for (const row of payload.goals) {
+    if (!exactObjectKeys(row, ["id", "status", "revision", "locked", "turns", "parent", "replacedBy"]) ||
+        typeof row.id !== "string" || !goalDirectoryID.test(row.id) || seen.has(row.id) ||
+        !goalDirectoryStatuses.has(row.status) ||
+        !validGoalCounter(row.revision, true) || typeof row.locked !== "boolean" || !validGoalCounter(row.turns) ||
+        !(row.parent === null || typeof row.parent === "string" && goalDirectoryID.test(row.parent)) ||
+        !(row.replacedBy === null || typeof row.replacedBy === "string" && goalDirectoryID.test(row.replacedBy))) {
+      throw new Error("Invalid goal directory response");
+    }
+    seen.add(row.id);
+  }
+  return payload;
+}
+
+function validateGoalField(payload, selection) {
+  if (!exactObjectKeys(payload, ["scope", "id", "field", "value"]) || payload.scope !== selection.scope ||
+      payload.id !== selection.id || payload.field !== selection.field || !validGoalLiteral(payload.value, selection.field)) {
+    throw new Error("Invalid goal field response");
+  }
+  return payload;
+}
+
 export function createConversationClient(options) {
   const target = conversationTarget(options);
   const fetchRequest = options.fetch || globalThis.fetch.bind(globalThis);
@@ -272,7 +338,7 @@ export function createConversationClient(options) {
     const headers = {...(init.headers || {})};
     if (init.body !== undefined) headers["Content-Type"] = "application/json";
     const deadline = !init.method || init.method === "GET" ? new AbortController() : null;
-    const goalRead = operation === "goal" && deadline !== null;
+    const goalRead = (operation === "goal" || operation.startsWith("goal?")) && deadline !== null;
     const deadlineMs = goalRead ? Math.min(refreshPolicy.readDeadlineMs, refreshPolicy.transcriptDeadlineMs / 2) : 35_000;
     const timer = deadline ? setTimeout(() => deadline.abort(new Error("Conversation request timed out")), deadlineMs) : null;
     const signals = [options.signal, init.signal, deadline?.signal].filter(Boolean);
@@ -325,6 +391,23 @@ export function createConversationClient(options) {
     activity: (options) => read("activity", options),
     provider: (options) => read("provider", options),
 	goal: (options) => read("goal", options),
+	goalPage: async ({cursor, signal} = {}) => {
+	  if (cursor !== undefined && (typeof cursor !== "string" || !goalDirectoryToken.test(cursor))) {
+	    throw new TypeError("Invalid goal directory cursor");
+	  }
+	  const operation = cursor === undefined ? "goal?view=directory" :
+	    `goal?view=directory&cursor=${encodeURIComponent(cursor)}`;
+	  return validateGoalPage(await read(operation, {signal}), cursor);
+	},
+	goalField: async ({scope, id, field, signal} = {}) => {
+	  if (typeof scope !== "string" || !goalDirectoryToken.test(scope) || typeof id !== "string" ||
+	      !goalDirectoryID.test(id) || typeof field !== "string" || !goalDirectoryFields.has(field)) {
+	    throw new TypeError("Invalid goal field selection");
+	  }
+	  const selection = {scope, id, field};
+	  const query = `view=directory&scope=${encodeURIComponent(scope)}&id=${id}&field=${field}`;
+	  return validateGoalField(await read(`goal?${query}`, {signal}), selection);
+	},
 	mutateGoal: (change, options = {}) => request("goal", {method: "POST", body: JSON.stringify(change), signal: options.signal}),
     workerProvider: (options) => read("worker-provider", options),
     workerProviderModels: (providerId, options) => read(

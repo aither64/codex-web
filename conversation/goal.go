@@ -6,6 +6,8 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -19,6 +21,10 @@ func (handler *Handler) goal(response http.ResponseWriter, request *http.Request
 	write := request.Method == http.MethodPost
 	if (request.Method != http.MethodGet && !write) || (write && !target.Capabilities.GoalWrite) || (!write && !target.Capabilities.GoalRead) {
 		handler.rejectOperation(response, request)
+		return
+	}
+	if !write && request.URL.RawQuery != "" {
+		handler.goalDirectory(response, request, target)
 		return
 	}
 	if (write && target.Operations.GoalWrite == nil) || (!write && target.Operations.GoalRead == nil) {
@@ -65,6 +71,232 @@ func (handler *Handler) goal(response http.ResponseWriter, request *http.Request
 	}
 	writeJSON(response, 200, snapshot)
 }
+
+const maxGoalDirectoryQueryBytes = 1024
+
+type goalDirectoryRequest struct {
+	continuation backend.GoalDirectoryContinuation
+	scope        backend.GoalDirectoryScope
+	id           string
+	field        backend.GoalDirectoryField
+	fieldRead    bool
+}
+
+type goalDirectoryRow struct {
+	ID         string                      `json:"id"`
+	Status     backend.GoalDirectoryStatus `json:"status"`
+	Revision   string                      `json:"revision"`
+	Locked     bool                        `json:"locked"`
+	Turns      string                      `json:"turns"`
+	Parent     *string                     `json:"parent"`
+	ReplacedBy *string                     `json:"replacedBy"`
+}
+
+type goalDirectoryPage struct {
+	Scope string             `json:"scope"`
+	Goals []goalDirectoryRow `json:"goals"`
+	Next  *string            `json:"next"`
+}
+
+type goalDirectoryField struct {
+	Scope string                     `json:"scope"`
+	ID    string                     `json:"id"`
+	Field backend.GoalDirectoryField `json:"field"`
+	Value *string                    `json:"value"`
+}
+
+func (handler *Handler) goalDirectory(response http.ResponseWriter, request *http.Request, target BackendTarget) {
+	selection, valid := parseGoalDirectoryRequest(request)
+	if !valid {
+		writeError(response, http.StatusBadRequest, "invalid goal directory request")
+		return
+	}
+	if target.Operations.GoalDirectory == nil {
+		handler.goalDirectoryError(response, request, backend.ErrGoalUnsupported, false)
+		return
+	}
+	if selection.fieldRead {
+		handler.goalDirectoryField(response, request, target, selection)
+		return
+	}
+
+	page, err := target.Operations.GoalDirectory.ReadGoalPage(request.Context(), target.Identity, selection.continuation)
+	if request.Context().Err() != nil {
+		handler.goalDirectoryError(response, request, backend.ErrGoalUnavailable, false)
+		return
+	}
+	if err != nil {
+		handler.goalDirectoryError(response, request, err, false)
+		return
+	}
+	if !page.Valid() || !validGoalDirectoryToken(string(page.Scope)) ||
+		(page.Next != nil && (!validGoalDirectoryToken(string(*page.Next)) || *page.Next == selection.continuation)) ||
+		(selection.continuation != "" && len(page.Goals) == 0) {
+		handler.goalDirectoryError(response, request, backend.ErrGoalUnavailable, false)
+		return
+	}
+	result := goalDirectoryPage{Scope: string(page.Scope), Goals: make([]goalDirectoryRow, len(page.Goals))}
+	if page.Next != nil {
+		next := string(*page.Next)
+		result.Next = &next
+	}
+	for i, row := range page.Goals {
+		result.Goals[i] = goalDirectoryRow{
+			ID: row.ID, Status: row.Status, Revision: strconv.FormatInt(row.Revision, 10),
+			Locked: row.Locked, Turns: strconv.FormatInt(row.Turns, 10),
+			Parent: row.Parent, ReplacedBy: row.ReplacedBy,
+		}
+	}
+	if request.Context().Err() != nil {
+		handler.goalDirectoryError(response, request, backend.ErrGoalUnavailable, false)
+		return
+	}
+	writeJSON(response, http.StatusOK, result)
+}
+
+func (handler *Handler) goalDirectoryField(response http.ResponseWriter, request *http.Request, target BackendTarget, selection goalDirectoryRequest) {
+	if target.PresentGoalField == nil {
+		writeError(response, http.StatusForbidden, "access to this goal field is denied")
+		return
+	}
+	value, err := target.Operations.GoalDirectory.ReadGoalField(
+		request.Context(), target.Identity, selection.scope, selection.id, selection.field,
+	)
+	if request.Context().Err() != nil {
+		handler.goalDirectoryError(response, request, backend.ErrGoalUnavailable, false)
+		return
+	}
+	if err != nil {
+		handler.goalDirectoryError(response, request, err, true)
+		return
+	}
+	if !selection.field.Valid(value) {
+		handler.goalDirectoryError(response, request, backend.ErrGoalUnavailable, false)
+		return
+	}
+	presented, err := target.PresentGoalField(
+		request.Context(), target.Identity, selection.scope, selection.id, selection.field, value,
+	)
+	if err != nil {
+		if request.Context().Err() != nil {
+			handler.goalDirectoryError(response, request, backend.ErrGoalUnavailable, false)
+			return
+		}
+		writeError(response, http.StatusForbidden, "access to this goal field is denied")
+		return
+	}
+	// Presentation may redact text but cannot manufacture or erase the
+	// distinction between an absent optional field and one containing text.
+	if !selection.field.Valid(presented) || (value == nil) != (presented == nil) {
+		handler.goalDirectoryError(response, request, backend.ErrGoalUnavailable, false)
+		return
+	}
+	if request.Context().Err() != nil {
+		handler.goalDirectoryError(response, request, backend.ErrGoalUnavailable, false)
+		return
+	}
+	writeJSON(response, http.StatusOK, goalDirectoryField{
+		Scope: string(selection.scope), ID: selection.id, Field: selection.field, Value: presented,
+	})
+}
+
+func parseGoalDirectoryRequest(request *http.Request) (goalDirectoryRequest, bool) {
+	var result goalDirectoryRequest
+	raw := request.URL.RawQuery
+	if len(raw) > maxGoalDirectoryQueryBytes || request.ContentLength != 0 || len(request.TransferEncoding) != 0 ||
+		strings.HasPrefix(raw, "&") || strings.HasSuffix(raw, "&") || strings.Contains(raw, "&&") {
+		return result, false
+	}
+	for _, part := range strings.Split(raw, "&") {
+		key, value, found := strings.Cut(part, "=")
+		if !found || key == "" || value == "" {
+			return result, false
+		}
+	}
+	values, err := url.ParseQuery(raw)
+	if err != nil {
+		return result, false
+	}
+	for key, value := range values {
+		if len(value) != 1 || value[0] == "" {
+			return result, false
+		}
+		switch key {
+		case "view", "cursor", "scope", "id", "field":
+		default:
+			return result, false
+		}
+	}
+	if len(values["view"]) != 1 || values.Get("view") != "directory" {
+		return result, false
+	}
+	cursor, scope, id, field := values.Get("cursor"), values.Get("scope"), values.Get("id"), values.Get("field")
+	if cursor != "" {
+		if len(values) != 2 || !validGoalDirectoryToken(cursor) {
+			return result, false
+		}
+		result.continuation = backend.GoalDirectoryContinuation(cursor)
+		return result, true
+	}
+	if scope == "" && id == "" && field == "" {
+		return result, len(values) == 1
+	}
+	if len(values) != 4 || !validGoalDirectoryToken(scope) || !validGoalDirectoryID(id) {
+		return result, false
+	}
+	result.scope, result.id, result.fieldRead = backend.GoalDirectoryScope(scope), id, true
+	switch field {
+	case string(backend.GoalDirectoryObjective), string(backend.GoalDirectoryBlocker), string(backend.GoalDirectoryWaitFor):
+		result.field = backend.GoalDirectoryField(field)
+	default:
+		return goalDirectoryRequest{}, false
+	}
+	return result, true
+}
+
+func validGoalDirectoryToken(value string) bool {
+	if len(value) < 1 || len(value) > 256 {
+		return false
+	}
+	for i := range value {
+		if (value[i] < 'a' || value[i] > 'z') && (value[i] < 'A' || value[i] > 'Z') &&
+			(value[i] < '0' || value[i] > '9') && value[i] != '_' && value[i] != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+func validGoalDirectoryID(value string) bool {
+	if len(value) != 32 {
+		return false
+	}
+	for i := range value {
+		if (value[i] < '0' || value[i] > '9') && (value[i] < 'a' || value[i] > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+func (handler *Handler) goalDirectoryError(response http.ResponseWriter, request *http.Request, err error, allowMissing bool) {
+	status, code, message := http.StatusServiceUnavailable, "goal_unavailable", "goal operation is unavailable"
+	switch {
+	case errors.Is(err, backend.ErrGoalUnsupported):
+		status, code, message = http.StatusNotImplemented, "goal_unsupported", "this goal operation is not supported"
+	case errors.Is(err, backend.ErrGoalDisabled):
+		code, message = "goal_disabled", "goals are disabled"
+	case errors.Is(err, backend.ErrGoalStale):
+		status, code, message = http.StatusConflict, "goal_stale", "reload the goal list from the first page"
+	case allowMissing && errors.Is(err, backend.ErrGoalMissing):
+		status, code, message = http.StatusNotFound, "goal_missing", "the selected goal was not found"
+	case errors.Is(err, backend.ErrGoalUnavailable):
+	default:
+		handler.logError(request, errors.New("goal directory operation failed"))
+	}
+	writeJSON(response, status, map[string]any{"code": code, "error": message})
+}
+
 func validGoalSnapshot(snapshot backend.GoalSnapshot, target BackendTarget) bool {
 	return snapshot.ThreadID == target.Identity.ConversationID && (snapshot.Goal == nil || snapshot.Goal.Valid(snapshot.ThreadID))
 }
