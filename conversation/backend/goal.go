@@ -52,6 +52,136 @@ type GoalSnapshot struct {
 	ThreadID string `json:"threadId"`
 	Goal     *Goal  `json:"goal"`
 }
+
+// GoalDirectoryScope is an adapter-owned observation of one goal directory.
+// Consumers carry it unchanged between page and field reads. It is not a
+// browser identity, native revision or authorization grant.
+type GoalDirectoryScope string
+
+// GoalDirectoryContinuation is an adapter-owned continuation bound to the
+// trusted Identity and GoalDirectoryScope that produced it. The empty value
+// requests a new first page.
+type GoalDirectoryContinuation string
+
+type GoalDirectoryStatus string
+
+const (
+	GoalDirectoryActive    GoalDirectoryStatus = "active"
+	GoalDirectoryPaused    GoalDirectoryStatus = "paused"
+	GoalDirectoryBlocked   GoalDirectoryStatus = "blocked"
+	GoalDirectoryCompleted GoalDirectoryStatus = "completed"
+	GoalDirectoryCancelled GoalDirectoryStatus = "cancelled"
+	GoalDirectoryReplaced  GoalDirectoryStatus = "replaced"
+)
+
+// GoalDirectoryEntry is the bounded lifecycle projection for one goal. It
+// intentionally carries no objective, budget, accounting or timestamps.
+type GoalDirectoryEntry struct {
+	ID         string
+	Status     GoalDirectoryStatus
+	Revision   int64
+	Locked     bool
+	Turns      int64
+	Parent     *string
+	ReplacedBy *string
+}
+
+// Valid checks the closed shared projection. Revision is a wording counter;
+// directory lifecycle freshness belongs to GoalDirectoryScope.
+func (entry GoalDirectoryEntry) Valid() bool {
+	if !validGoalDirectoryID(entry.ID) || entry.Revision <= 0 || entry.Turns < 0 {
+		return false
+	}
+	switch entry.Status {
+	case GoalDirectoryActive, GoalDirectoryPaused, GoalDirectoryBlocked,
+		GoalDirectoryCompleted, GoalDirectoryCancelled, GoalDirectoryReplaced:
+	default:
+		return false
+	}
+	return (entry.Parent == nil || validGoalDirectoryID(*entry.Parent)) &&
+		(entry.ReplacedBy == nil || validGoalDirectoryID(*entry.ReplacedBy))
+}
+
+func validGoalDirectoryID(id string) bool {
+	if len(id) != 32 {
+		return false
+	}
+	for i := range id {
+		if (id[i] < '0' || id[i] > '9') && (id[i] < 'a' || id[i] > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// GoalDirectoryPage contains at most 64 entries in adapter-defined stable
+// order. Goals is non-nil on success, including a proved empty first page. A
+// non-nil Next is valid only on a full page and must be followed unchanged.
+type GoalDirectoryPage struct {
+	Scope GoalDirectoryScope
+	Goals []GoalDirectoryEntry
+	Next  *GoalDirectoryContinuation
+}
+
+func (page GoalDirectoryPage) Valid() bool {
+	if page.Scope == "" || page.Goals == nil || len(page.Goals) > 64 ||
+		(page.Next != nil && (*page.Next == "" || len(page.Goals) != 64)) {
+		return false
+	}
+	seen := make(map[string]struct{}, len(page.Goals))
+	for _, entry := range page.Goals {
+		if !entry.Valid() {
+			return false
+		}
+		if _, ok := seen[entry.ID]; ok {
+			return false
+		}
+		seen[entry.ID] = struct{}{}
+	}
+	return true
+}
+
+type GoalDirectoryField string
+
+const (
+	GoalDirectoryObjective GoalDirectoryField = "objective"
+	GoalDirectoryBlocker   GoalDirectoryField = "blocker"
+	GoalDirectoryWaitFor   GoalDirectoryField = "wait_for"
+)
+
+// Valid accepts literal UTF-8 field bytes without trimming. Objective is
+// required and limited to 1 MiB. Blocker and wait are nullable and limited to
+// 64 KiB when present.
+func (field GoalDirectoryField) Valid(value *string) bool {
+	limit := 64 << 10
+	switch field {
+	case GoalDirectoryObjective:
+		limit = 1 << 20
+		if value == nil {
+			return false
+		}
+	case GoalDirectoryBlocker, GoalDirectoryWaitFor:
+		if value == nil {
+			return true
+		}
+	default:
+		return false
+	}
+	return len(*value) > 0 && len(*value) <= limit && utf8.ValidString(*value) &&
+		!strings.ContainsRune(*value, 0)
+}
+
+// GoalDirectoryReader is an independently optional multi-goal observation.
+// Every call receives the freshly trusted Identity. An empty continuation
+// starts a new observation; later continuations and field reads must stay bound
+// to the original identity, generation and scope. Implementations translate
+// backend failures to the goal sentinels below and never fan fields out while
+// reading a page.
+type GoalDirectoryReader interface {
+	ReadGoalPage(context.Context, Identity, GoalDirectoryContinuation) (GoalDirectoryPage, error)
+	ReadGoalField(context.Context, Identity, GoalDirectoryScope, string, GoalDirectoryField) (*string, error)
+}
+
 type GoalBudgetUpdate struct {
 	Present bool
 	Value   *int64
@@ -120,6 +250,8 @@ func (r StopResult) Complete() bool {
 
 var (
 	ErrGoalConflict       = errors.New("goal changed; reload the draft")
+	ErrGoalStale          = errors.New("goal directory changed; restart the read")
+	ErrGoalMissing        = errors.New("goal is missing from the current directory")
 	ErrGoalUnsupported    = errors.New("goal operation is unsupported")
 	ErrGoalDisabled       = errors.New("goals are disabled")
 	ErrGoalUnavailable    = errors.New("goal service is unavailable")

@@ -86,6 +86,7 @@ type AttachmentPreparer interface {
 // Verify is required; nil optional groups must remain absent after adaptation.
 type Operations struct {
 	GoalRead        GoalReader
+	GoalDirectory   GoalDirectoryReader
 	GoalWrite       GoalWriter
 	Stop            Stopper
 	Deliveries      DurableDeliveries
