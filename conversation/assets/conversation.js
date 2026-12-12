@@ -403,13 +403,36 @@ export function transcriptEntryKey(entry, index = 0, entries = []) {
   return JSON.stringify([turnID, itemID, entry?.kind || "", occurrence]);
 }
 
-export async function readTranscriptPage(client, {signal, cursor, legacy = false, expectedThreadId} = {}) {
+function readAssistantPreview(value) {
+  if (typeof value?.generation !== "string" || !value.generation || value.generation.length > 128 ||
+      /[^A-Za-z0-9_-]/.test(value.generation) || !Number.isSafeInteger(value.revision) || value.revision <= 0 ||
+      !Array.isArray(value.items) || value.items.length > 100) {
+    throw new Error("Invalid assistant preview");
+  }
+  const seen = new Set(), encoder = new TextEncoder();
+  const items = value.items.map(item => {
+    if (typeof item?.itemId !== "string" || !item.itemId || encoder.encode(item.itemId).length > 256 ||
+        /[\x00-\x1f\x7f-\x9f]/.test(item.itemId) || seen.has(item.itemId) ||
+        typeof item.text !== "string" || encoder.encode(item.text).length > 16 * 1024 ||
+        (item.clipped !== undefined && item.clipped !== true) ||
+        (item.html !== undefined && typeof item.html !== "string")) {
+      throw new Error("Invalid assistant preview item");
+    }
+    seen.add(item.itemId);
+    return {itemId: item.itemId, text: item.text, ...(item.clipped ? {clipped: true} : {}),
+      ...(item.html ? {html: item.html} : {})};
+  });
+  return {generation: value.generation, revision: value.revision, items};
+}
+
+export async function readTranscriptPage(client, {signal, cursor, legacy = false, expectedThreadId, onPageFallback} = {}) {
   const readLegacy = async () => {
     const thread = await client.thread({signal});
     if (!thread?.threadId || typeof thread.status !== "string" || !thread.status ||
         (expectedThreadId && thread.threadId !== expectedThreadId) ||
         !Array.isArray(thread.entries)) throw new Error("Invalid conversation response");
-    return {...thread, legacy: true, hasOlder: false, olderCursor: null};
+    const {assistantPreview, ...durable} = thread;
+    return {...durable, legacy: true, hasOlder: false, olderCursor: null};
   };
   if (legacy || typeof client.threadPage !== "function") {
     if (cursor) throw new Error("Older history is unavailable on this server");
@@ -421,6 +444,8 @@ export async function readTranscriptPage(client, {signal, cursor, legacy = false
   } catch (error) {
     if (cursor || (error.status !== 404 &&
         !(error.status === 501 && error.code === "transcript_paging_unavailable"))) throw error;
+    signal?.throwIfAborted();
+    onPageFallback?.(error);
     return readLegacy();
   }
   if (!page?.threadId || typeof page.status !== "string" || !page.status ||
@@ -429,7 +454,9 @@ export async function readTranscriptPage(client, {signal, cursor, legacy = false
       (page.hasOlder && (typeof page.olderCursor !== "string" || !page.olderCursor || page.olderCursor === cursor))) {
     throw new Error("Invalid conversation page");
   }
-  return {...page, legacy: false, requestCursor: cursor || null};
+  const {assistantPreview, ...durable} = page;
+  const preview = !cursor && assistantPreview !== undefined ? {assistantPreview: readAssistantPreview(assistantPreview)} : {};
+  return {...durable, ...preview, legacy: false, requestCursor: cursor || null};
 }
 
 export function createTranscriptHistory(options = {}) {
@@ -439,6 +466,7 @@ export function createTranscriptHistory(options = {}) {
   let olderCursor = null, hasOlder = false, gapCursor = null, gapStart = -1;
   let repairCursor = null, repairTarget = "", lastActiveRepair = -Infinity, cursorReset = false;
   let resetRecovery = null, repairVersion = 0;
+  let previewRows = null, previewPosition = null, previewVersion = 0, previewSourceVersion = 0;
   const citationPages = new Map();
   const rememberCitations = (page) => {
     if (!page.requestCursor) return;
@@ -471,8 +499,36 @@ export function createTranscriptHistory(options = {}) {
     const updates = new Map(incoming.map((row) => [row.key, row]));
     rows = rows.map((row) => updates.get(row.key) || row);
   };
+  const clearAssistantPreview = () => {
+    previewVersion++;
+    const changed = Boolean(previewRows?.length);
+    previewRows = null;
+    return changed;
+  };
+  const applyAssistantPreview = (preview) => {
+    if (!preview) {
+      clearAssistantPreview();
+      return [];
+    }
+    previewVersion++;
+    if (previewPosition?.generation === preview.generation &&
+        previewPosition.revision === preview.revision && previewRows !== null) return [];
+    const incoming = pairs(preview.items.map(({itemId, text, clipped, html}) => ({
+      itemId, kind: "agentMessage", text, ...(html ? {html} : {}), ...(clipped ? {displayText: text + "…"} : {}),
+    })));
+    const changed = changes(incoming, previewRows || []);
+    // Only a known generation can establish that a cursor read started
+    // against a different source.
+    if (previewPosition && previewPosition.generation !== preview.generation) previewSourceVersion++;
+    previewPosition = {generation: preview.generation, revision: preview.revision};
+    previewRows = incoming;
+    return changed;
+  };
   const clear = (nextThread = "") => {
     citationPages.clear();
+    clearAssistantPreview();
+    previewSourceVersion++;
+    previewPosition = null;
     threadId = nextThread; rows = []; initialized = false; legacy = false;
     olderCursor = null; hasOlder = false; gapCursor = null; gapStart = -1;
     repairCursor = null; repairTarget = ""; cursorReset = false; resetRecovery = null;
@@ -492,13 +548,20 @@ export function createTranscriptHistory(options = {}) {
     hasOlder = Boolean(page.hasOlder);
     gapStart = -1; gapCursor = null; repairTarget = ""; repairCursor = null;
   };
-  const applyNewest = (page, now = Date.now()) => {
+  const applyNewest = (page, now = Date.now(), expectedPreviewVersion = previewVersion) => {
     if (!page?.threadId || !Array.isArray(page.entries)) throw new Error("Invalid conversation page");
+    // A request started before a newer snapshot or local clear cannot
+    // republish an older generation, including a snapshot with no overlay.
+    if (expectedPreviewVersion !== previewVersion) return null;
     const reset = threadId !== page.threadId;
+    const preview = page.legacy ? undefined : page.assistantPreview;
+    if (!reset && preview && previewPosition?.generation === preview.generation &&
+        preview.revision < previewPosition.revision) return null;
     if (reset) clear(page.threadId);
     rememberCitations(page);
     const incoming = pairs(page.entries);
     const changed = changes(incoming);
+    const previewChanges = applyAssistantPreview(preview);
     if (!initialized || page.legacy) {
       if (initialized) repairVersion++;
       rows = incoming;
@@ -542,7 +605,7 @@ export function createTranscriptHistory(options = {}) {
       }
       updateRows(incoming);
       legacy = false;
-      return {changed: changes(rows, before), reset};
+      return {changed: new Set([...changes(rows, before), ...previewChanges]), reset};
     } else {
       const current = new Map(rows.map((row, index) => [row.key, index]));
       const firstOverlap = incoming.find((row) => current.has(row.key));
@@ -589,6 +652,7 @@ export function createTranscriptHistory(options = {}) {
         lastActiveRepair = now;
       }
     }
+    for (const key of previewChanges) changed.add(key);
     return {changed, reset};
   };
   const applyOlder = (page) => {
@@ -646,7 +710,7 @@ export function createTranscriptHistory(options = {}) {
     return {changed};
   };
   return {
-    applyNewest, applyOlder, applyRepair, clear,
+    applyNewest, applyOlder, applyRepair, clear, clearAssistantPreview,
     invalidateCursor() {
       citationPages.clear();
       cursorReset = true; olderCursor = null; hasOlder = false;
@@ -656,6 +720,18 @@ export function createTranscriptHistory(options = {}) {
     get threadId() { return threadId; },
     get entries() { return rows.map((row) => row.entry); },
     get rows() { return rows; },
+    get displayRows() {
+      if (!previewRows?.length) return rows;
+      // An exact terminal ID supersedes the preview. Keep all durable rows and
+      // their occurrence keys, even when historical IDs are ambiguous.
+      const visible = new Map(previewRows.map(row => [row.entry.itemId, row]));
+      for (const {entry} of rows) {
+        if (entry.kind === "agentMessage" && !entry.turnId) visible.delete(entry.itemId);
+      }
+      return visible.size ? distinct(rows, [...visible.values()]) : rows;
+    },
+    get previewVersion() { return previewVersion; },
+    get previewSourceVersion() { return previewSourceVersion; },
     get initialized() { return initialized; },
     get legacy() { return legacy; },
     get olderCursor() { return olderCursor; },
@@ -1398,7 +1474,7 @@ export function mountConversation(root, options) {
     const anchorTop = anchor?.getBoundingClientRect?.().top;
     const nextNodes = new Map(), desired = [];
     let previousDate = "", dateOccurrence = 0;
-    for (const row of history.rows) {
+    for (const row of history.displayRows) {
       let item = entryNodes.get(row.key);
       if (!item || changed.has(row.key)) {
         const replacement = entryElement(row.entry);
@@ -1448,6 +1524,9 @@ export function mountConversation(root, options) {
     patchEntries(new Set(), true);
     transcript.scrollTop = filterScroll.get(activeFilter) || 0;
   });
+  const clearAssistantPreview = () => {
+    if (history.clearAssistantPreview()) patchEntries(new Set(), true);
+  };
   const acknowledgeRetained = (threadId) => {
     if (!sender || !capabilities.send) return;
     const attempt = sender.pending(), draft = textarea.value;
@@ -1464,7 +1543,8 @@ export function mountConversation(root, options) {
   const renderThread = (page, isCurrent = () => true, kind = "newest") => {
     if (!isCurrent()) return;
     const update = kind === "older" ? history.applyOlder(page) :
-      kind === "repair" ? history.applyRepair(page) : history.applyNewest(page);
+      kind === "repair" ? history.applyRepair(page) : history.applyNewest(page, Date.now(), page.previewVersion);
+    if (!update) return;
     if (update.reset) { generation++; entryNodes.clear(); }
     questions.update({...((kind === "newest" ? page : currentThread) || page), entries: history.entries});
     patchEntries(update.changed, kind !== "newest");
@@ -1472,7 +1552,8 @@ export function mountConversation(root, options) {
       if (historyRead) page.entries.forEach((entry, index) => {
         historyRead.newerKeys.add(transcriptEntryKey(entry, index, page.entries));
       });
-      currentThread = page;
+      const {assistantPreview, ...durable} = page;
+      currentThread = durable;
       renderSubmissionFailure();
       legacy = Boolean(page.legacy);
       if (!history.gap && !historyRead) {historyError = ""; historyFailureKind = null; historyNotice.success();}
@@ -1588,6 +1669,7 @@ export function mountConversation(root, options) {
     if (!cursor) return;
     const threadId = history.threadId, readGeneration = generation;
     const readVersion = history.repairVersion;
+    const previewSourceVersion = history.previewSourceVersion;
     const read = laneRead(policy.transcriptDeadlineMs);
     const cycle = {...read, kind, newerKeys: new Set()};
     historyRead = cycle; historyError = ""; historyFailureKind = null; historyNotice.begin({manual}); renderHistoryControls();
@@ -1603,16 +1685,24 @@ export function mountConversation(root, options) {
       renderThread({...page, entries}, () => true, kind);
       historyRetryDelay = policy.retryInitialMs; historyNotice.success();
     } catch (error) {
-      if (destroyed || paused || historyRead !== cycle || readGeneration !== generation || history.threadId !== threadId ||
-          readVersion !== history.repairVersion) return;
-      if (error.code === "transcript_cursor_expired" || error.code === "transcript_reset_required") {
+      if (destroyed || paused || historyRead !== cycle || readGeneration !== generation || history.threadId !== threadId) return;
+      // Authority loss and an applicable source reset retire previews even
+      // when a newest snapshot has already displaced this durable cursor.
+      const denied = error.status === 401 || error.status === 403 || error.status === 404;
+      const reset = error.code === "transcript_reset_required";
+      if (!read.signal.aborted && (denied || (reset && previewSourceVersion === history.previewSourceVersion))) {
+        clearAssistantPreview();
+        if (denied || readVersion !== history.repairVersion) sync?.scheduleRefresh(0);
+      }
+      if (readVersion !== history.repairVersion) return;
+      if (error.code === "transcript_cursor_expired" || reset) {
         history.invalidateCursor();
         historyError = "History changed. Reconnecting…";
         sync?.scheduleRefresh(0);
       } else if (error.status === 404 ||
           (error.status === 501 && error.code === "transcript_paging_unavailable")) {
         historyError = "Checking history on this server…";
-        sync?.scheduleRefresh(0);
+        if (!denied) sync?.scheduleRefresh(0);
       } else {
         historyError = "Earlier messages could not be loaded. Retry.";
         historyFailureKind = kind;
@@ -1647,6 +1737,7 @@ export function mountConversation(root, options) {
   retryQueue.addEventListener("click", () => { void refreshQueue(true, true); });
   const suspendLanes = () => {
     paused = true;
+    clearAssistantPreview();
     ++pendingGeneration; ++queueGeneration;
     historyRead?.cancel(); historyRead = null; historyNotice.cancel();
     pendingScope?.cancel(); queueScope?.cancel();
@@ -1673,11 +1764,23 @@ export function mountConversation(root, options) {
     eventsPath: capabilities.eventStream ? client.eventsPath() : null,
     read: async signal => {
       const readGeneration = settingsGeneration;
-      return {...await readTranscriptPage(client, {signal, legacy}), settingsGeneration: readGeneration};
+      let previewVersion = history.previewVersion;
+      const page = await readTranscriptPage(client, {
+        signal, legacy,
+        onPageFallback: () => {
+          if (destroyed || paused || signal.aborted || previewVersion !== history.previewVersion) return;
+          clearAssistantPreview();
+          previewVersion = history.previewVersion;
+        },
+      });
+      return {...page, settingsGeneration: readGeneration, previewVersion};
     },
     apply: (page, {isCurrent}) => renderThread(page, isCurrent),
     onPendingInvalidation: () => { void refreshPending(true); },
     onStateChange: state => {
+      if (state.status === "reconnecting" || state.status === "offline") {
+        clearAssistantPreview();
+      }
       renderConnectionStatus(connectionStatus, state, () => sync.retry());
       if (state.status === "connected" && lastSyncStatus !== "connected") {
         void refreshPending(true); void refreshQueue(true);
