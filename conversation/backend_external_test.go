@@ -471,6 +471,233 @@ func TestNeutralOutcomeNeverInventsAcceptanceOrResendPermission(t *testing.T) {
 	}
 }
 
+type lookupMutationLock struct{ held bool }
+
+type lookupRecorder struct {
+	identities []backend.Identity
+	requests   []backend.SendRequest
+	result     backend.SendResult
+	err        error
+}
+
+func (l *lookupMutationLock) Lock(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if l.held {
+		return errors.New("test lock already held")
+	}
+	l.held = true
+	return nil
+}
+
+func (l *lookupMutationLock) Unlock() {
+	if !l.held {
+		panic("test unlock without lock")
+	}
+	l.held = false
+}
+
+type lookupAttachments struct{ prepares int }
+
+func (a *lookupAttachments) Prepare(context.Context, string, string, string, []string) (string, error) {
+	a.prepares++
+	return "prepared attachment message", nil
+}
+
+func (*lookupAttachments) QueueDeleted(context.Context, string) error { return nil }
+
+func grantLookup(t *testing.T, target *conversation.BackendTarget, recorder *lookupRecorder, lock *lookupMutationLock) {
+	t.Helper()
+	target.LookupSend = func(ctx context.Context, id backend.Identity, request backend.SendRequest) (backend.SendResult, error) {
+		if !lock.held {
+			t.Error("passive lookup ran outside the mutation lock")
+		}
+		if _, ok := ctx.Deadline(); !ok {
+			t.Error("passive lookup has no operation deadline")
+		}
+		recorder.identities = append(recorder.identities, id)
+		recorder.requests = append(recorder.requests, request)
+		return recorder.result, recorder.err
+	}
+}
+
+func TestNeutralPassiveSendLookupDispositions(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		result backend.SendResult
+		err    error
+		status int
+		code   string
+	}{
+		{"accepted without invented turn", backend.SendResult{Outcome: backend.Accepted,
+			Receipt: backend.SendReceipt{ClientUserMessageID: attempt}}, nil, 202, ""},
+		{"pending", backend.SendResult{Outcome: backend.Pending}, nil, 409, "message_pending"},
+		{"unknown", backend.SendResult{Outcome: backend.Unknown}, nil, 409, "message_delivery_unknown"},
+		{"refused", backend.SendResult{Outcome: backend.NotSubmitted}, nil, 503, "message_not_sent"},
+		{"lost lookup", backend.SendResult{Outcome: backend.Unknown}, io.EOF, 409, "message_delivery_unknown"},
+		{"mismatched acceptance", backend.SendResult{Outcome: backend.Accepted,
+			Receipt: backend.SendReceipt{ClientUserMessageID: "foreign"}}, nil, 503, ""},
+		{"failed acceptance", backend.SendResult{Outcome: backend.Accepted,
+			Receipt: backend.SendReceipt{ClientUserMessageID: attempt}}, io.EOF, 503, ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			h, b, target, _ := neutralFixture(t)
+			lookup := &lookupRecorder{result: test.result, err: test.err}
+			lock := &lookupMutationLock{}
+			target.MutationLock = lock
+			target.Capabilities.Send = false
+			target.Operations.Send = nil
+			grantLookup(t, target, lookup, lock)
+			w := callNeutral(h, http.MethodPost, "message",
+				`{"message":"same input","clientUserMessageId":"`+attempt+`","retry":true}`)
+			if w.Code != test.status || len(b.sends) != 0 || len(lookup.requests) != 1 || len(lookup.identities) != 1 ||
+				lookup.identities[0] != target.Identity || lookup.requests[0] != (backend.SendRequest{
+				Message: "same input", ClientUserMessageID: attempt, Retry: true,
+			}) || lock.held {
+				t.Fatalf("status=%d sends=%v lookups=%v identities=%v lock=%t body=%s",
+					w.Code, b.sends, lookup.requests, lookup.identities, lock.held, w.Body.String())
+			}
+			var body map[string]any
+			if json.Unmarshal(w.Body.Bytes(), &body) != nil || test.code != "" && body["code"] != test.code {
+				t.Fatalf("response = %v", body)
+			}
+			if test.result.Outcome == backend.Accepted && test.err == nil &&
+				test.result.Receipt.ClientUserMessageID == attempt &&
+				(body["clientUserMessageId"] != attempt || body["turnId"] != "") {
+				t.Fatalf("accepted lookup invented identity or turn: %v", body)
+			}
+			if test.result.Outcome == backend.Pending &&
+				(body["error"] != "Message delivery is pending." || body["pending"] != true ||
+					body["clientUserMessageId"] != attempt || body["delivery"] != "" || body["turnId"] != nil) {
+				t.Fatalf("pending lookup lost exact disposition: %v", body)
+			}
+		})
+	}
+}
+
+func TestNeutralPassiveSendLookupFreshDirectDispositions(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		result backend.SendResult
+		status int
+		code   string
+	}{
+		{"accepted exact attempt", backend.SendResult{Outcome: backend.Accepted,
+			Receipt: backend.SendReceipt{ClientUserMessageID: attempt}}, http.StatusAccepted, ""},
+		{"pending", backend.SendResult{Outcome: backend.Pending}, http.StatusConflict, "message_pending"},
+		{"unknown", backend.SendResult{Outcome: backend.Unknown}, http.StatusConflict, "message_delivery_unknown"},
+		{"refused", backend.SendResult{Outcome: backend.NotSubmitted}, http.StatusServiceUnavailable, "message_not_sent"},
+		{"accepted foreign attempt", backend.SendResult{Outcome: backend.Accepted,
+			Receipt: backend.SendReceipt{ClientUserMessageID: "foreign"}}, http.StatusServiceUnavailable, ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			h, b, target, _ := neutralFixture(t)
+			lookup := &lookupRecorder{}
+			lock := &lookupMutationLock{}
+			target.MutationLock = lock
+			b.result = test.result
+			grantLookup(t, target, lookup, lock)
+			w := callNeutral(h, http.MethodPost, "message",
+				`{"message":"fresh input","clientUserMessageId":"`+attempt+`"}`)
+			if w.Code != test.status || len(b.sends) != 1 || len(lookup.requests) != 0 ||
+				b.sends[0] != (backend.SendRequest{Message: "fresh input", ClientUserMessageID: attempt}) || lock.held {
+				t.Fatalf("status=%d sends=%v lookups=%v lock=%t body=%s",
+					w.Code, b.sends, lookup.requests, lock.held, w.Body.String())
+			}
+			var body map[string]any
+			if json.Unmarshal(w.Body.Bytes(), &body) != nil || test.code != "" && body["code"] != test.code {
+				t.Fatalf("response = %v", body)
+			}
+			if test.result.Outcome == backend.Pending &&
+				(body["error"] != "Message delivery is pending." || body["pending"] != true ||
+					body["clientUserMessageId"] != attempt || body["delivery"] != "" ||
+					body["turnId"] != nil || body["notSent"] != nil) {
+				t.Fatalf("pending direct result lost exact disposition: %v", body)
+			}
+			if test.result.Outcome == backend.Accepted && test.result.Receipt.ClientUserMessageID == attempt &&
+				(body["clientUserMessageId"] != attempt || body["turnId"] != "") {
+				t.Fatalf("accepted direct result changed identity: %v", body)
+			}
+		})
+	}
+
+	t.Run("target without lookup keeps legacy outcomes", func(t *testing.T) {
+		h, b, _, _ := neutralFixture(t)
+		b.result = backend.SendResult{Outcome: backend.Accepted,
+			Receipt: backend.SendReceipt{ClientUserMessageID: "legacy"}}
+		if w := callNeutral(h, http.MethodPost, "message",
+			`{"message":"fresh input","clientUserMessageId":"`+attempt+`"}`); w.Code != http.StatusAccepted {
+			t.Fatalf("ordinary accepted result changed: %d body=%s", w.Code, w.Body.String())
+		}
+		b.result = backend.SendResult{Outcome: backend.Pending}
+		if w := callNeutral(h, http.MethodPost, "message",
+			`{"message":"fresh input","clientUserMessageId":"`+attempt+`"}`); w.Code != http.StatusServiceUnavailable {
+			t.Fatalf("ordinary direct pending result changed: %d body=%s", w.Code, w.Body.String())
+		}
+	})
+}
+
+func TestNeutralPassiveSendLookupIsExclusiveAndRecovers(t *testing.T) {
+	h, b, target, _ := neutralFixture(t)
+	lookup := &lookupRecorder{result: backend.SendResult{Outcome: backend.Unknown}, err: io.EOF}
+	lock := &lookupMutationLock{}
+	target.MutationLock = lock
+	grantLookup(t, target, lookup, lock)
+	body := `{"message":"same input","clientUserMessageId":"` + attempt + `","retry":true}`
+	if w := callNeutral(h, http.MethodPost, "message", body); w.Code != http.StatusConflict || len(b.sends) != 0 || len(lookup.requests) != 1 {
+		t.Fatalf("lost lookup fell through: %d sends=%v lookups=%v", w.Code, b.sends, lookup.requests)
+	}
+	lookup.result = backend.SendResult{Outcome: backend.Accepted,
+		Receipt: backend.SendReceipt{ClientUserMessageID: attempt}}
+	lookup.err = nil
+	if w := callNeutral(h, http.MethodPost, "message", body); w.Code != http.StatusAccepted || len(b.sends) != 0 ||
+		len(lookup.requests) != 2 || lookup.requests[0] != lookup.requests[1] {
+		t.Fatalf("recovery changed request or dispatched: %d sends=%v lookups=%v", w.Code, b.sends, lookup.requests)
+	}
+	if w := callNeutral(h, http.MethodPost, "message",
+		`{"message":"fresh","clientUserMessageId":"`+attempt+`"}`); w.Code != http.StatusAccepted || len(b.sends) != 1 || len(lookup.requests) != 2 {
+		t.Fatalf("fresh send did not retain Sender: %d sends=%v lookups=%v", w.Code, b.sends, lookup.requests)
+	}
+	target.LookupSend = nil
+	if w := callNeutral(h, http.MethodPost, "message", body); w.Code != http.StatusAccepted || len(b.sends) != 2 || len(lookup.requests) != 2 {
+		t.Fatalf("ordinary retry changed without hook: %d sends=%v lookups=%v", w.Code, b.sends, lookup.requests)
+	}
+	target.Capabilities.Send = false
+	if w := callNeutral(h, http.MethodPost, "message", body); w.Code != http.StatusForbidden || len(b.sends) != 2 || len(lookup.requests) != 2 {
+		t.Fatalf("unauthorized retry dispatched: %d sends=%v lookups=%v", w.Code, b.sends, lookup.requests)
+	}
+}
+
+func TestNeutralPassiveSendLookupRejectsNonTextRetryBeforeEffects(t *testing.T) {
+	h, b, target, _ := neutralFixture(t)
+	lookup := &lookupRecorder{result: backend.SendResult{Outcome: backend.Accepted,
+		Receipt: backend.SendReceipt{ClientUserMessageID: attempt}}}
+	lock := &lookupMutationLock{}
+	target.MutationLock = lock
+	target.Capabilities.InputDelivery = true
+	attachments := &lookupAttachments{}
+	target.Attachments = attachments
+	grantLookup(t, target, lookup, lock)
+	for _, body := range []string{
+		`{"message":"same input","clientUserMessageId":"` + attempt + `","retry":true,"attachmentIds":["bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"]}`,
+		`{"message":"same input","clientUserMessageId":"` + attempt + `","retry":true,"delivery":"steer"}`,
+		`{"message":"same input","clientUserMessageId":"` + attempt + `","retry":true,"delivery":"invented"}`,
+	} {
+		if w := callNeutral(h, http.MethodPost, "message", body); w.Code != http.StatusForbidden ||
+			len(lookup.requests) != 0 || len(b.sends) != 0 || attachments.prepares != 0 {
+			t.Fatalf("unexpected retry shape reached an effect: %d sends=%v lookups=%v prepares=%d body=%s",
+				w.Code, b.sends, lookup.requests, attachments.prepares, w.Body.String())
+		}
+	}
+	if w := callNeutral(h, http.MethodPost, "message",
+		`{"message":"fresh","clientUserMessageId":"`+attempt+`","delivery":"steer"}`); w.Code != http.StatusAccepted ||
+		len(b.sends) != 1 || b.sends[0].Delivery != "steer" || len(lookup.requests) != 0 || attachments.prepares != 1 {
+		t.Fatalf("fresh delivery gates changed: %d sends=%v lookups=%v prepares=%d",
+			w.Code, b.sends, lookup.requests, attachments.prepares)
+	}
+}
+
 func TestNeutralPageAndOriginCannotBroadenAuthority(t *testing.T) {
 	h, b, _, releases := neutralFixture(t)
 	b.wrongPage = true

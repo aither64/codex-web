@@ -52,6 +52,10 @@ func (fn BackendResolverFunc) ResolveBackend(ctx context.Context, request Resolv
 // admission later. This exception grants local storage authority only.
 type BackendTarget struct {
 	CurrentSettings func(context.Context) (backend.Settings, error)
+	// LookupSend is an explicit grant to passively reconcile retry:true text-only
+	// message requests. Its presence owns every retry and never authorizes a
+	// fresh send or fallback to Operations.Send.
+	LookupSend func(context.Context, backend.Identity, backend.SendRequest) (backend.SendResult, error)
 	// Set only by the legacy constructor for its historical attachment-free
 	// queue reconciliation no-op. It never advertises native completion support.
 	legacyQueueReconcile bool
