@@ -53,9 +53,15 @@ func (fn BackendResolverFunc) ResolveBackend(ctx context.Context, request Resolv
 type BackendTarget struct {
 	CurrentSettings func(context.Context) (backend.Settings, error)
 	// LookupSend is an explicit grant to passively reconcile retry:true text-only
-	// message requests. Its presence owns every retry and never authorizes a
-	// fresh send or fallback to Operations.Send.
+	// message requests. Its presence owns plain-mode retries and never
+	// authorizes a fresh send or fallback to Operations.Send.
 	LookupSend func(context.Context, backend.Identity, backend.SendRequest) (backend.SendResult, error)
+	// LookupDelivery reconciles only retry:true text-only followUp or steer
+	// attempts. It uses the original selection and never calls Sender.
+	LookupDelivery func(context.Context, backend.Identity, backend.SendRequest) (backend.SendResult, error)
+	// LookupQueueMutation reconciles an original edit or withdrawal without
+	// reading the current queue or authorizing a fresh mutation.
+	LookupQueueMutation func(context.Context, backend.Identity, backend.QueueMutationRequest) (backend.SendResult, error)
 	// LookupSendAttachments extends LookupSend to an independently authorized
 	// original file attempt. It receives the ordered original IDs and caption
 	// without preparing files. The adapter verifies its saved selection and

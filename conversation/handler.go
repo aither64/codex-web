@@ -52,6 +52,7 @@ type Capabilities struct {
 	Send            bool
 	InputDelivery   bool
 	Queue           bool
+	QueueMutate     bool
 	Interrupt       bool
 	Settings        bool
 	WorkerProvider  bool
@@ -477,6 +478,12 @@ func (handler *Handler) serveOperation(
 		} else {
 			handler.reconcileQueue(response, request, target)
 		}
+	case "queue/mutate":
+		if request.Method == http.MethodDelete {
+			handler.deleteQueue(response, request, target, "mutate")
+		} else {
+			handler.queueMutate(response, request, target)
+		}
 	case "queue/start":
 		if request.Method == http.MethodDelete {
 			handler.deleteQueue(response, request, target, "start")
@@ -596,13 +603,13 @@ func presentAssistantPreview(page backend.TranscriptPage, present func(*backend.
 }
 
 func (handler *Handler) send(response http.ResponseWriter, request *http.Request, target BackendTarget) {
-	if request.Method != http.MethodPost || (!target.Capabilities.Send && target.LookupSend == nil) {
+	if request.Method != http.MethodPost || (!target.Capabilities.Send && target.LookupSend == nil && target.LookupDelivery == nil) {
 		handler.rejectOperation(response, request)
 		return
 	}
 	// Targets without the passive grant retain the historical pre-decode
 	// support check and response ordering.
-	if target.LookupSend == nil && !handler.requireSupport(response, request, target.Operations.Send != nil) {
+	if target.LookupSend == nil && target.LookupDelivery == nil && !handler.requireSupport(response, request, target.Operations.Send != nil) {
 		return
 	}
 
@@ -616,8 +623,9 @@ func (handler *Handler) send(response http.ResponseWriter, request *http.Request
 	if !handler.decode(response, request, &body) {
 		return
 	}
-	lookup := body.Retry && target.LookupSend != nil
-	if !lookup {
+	lookupDelivery := body.Retry && body.Delivery != "" && target.LookupDelivery != nil
+	lookup := body.Retry && target.LookupSend != nil && !lookupDelivery
+	if !lookup && !lookupDelivery {
 		if !target.Capabilities.Send {
 			handler.rejectOperation(response, request)
 			return
@@ -652,11 +660,15 @@ func (handler *Handler) send(response http.ResponseWriter, request *http.Request
 		writeError(response, http.StatusBadRequest, "message delivery mode is invalid")
 		return
 	}
-	if body.Delivery != "" && !target.Capabilities.InputDelivery {
+	if body.Delivery != "" && target.LookupDelivery != nil && len(body.AttachmentIDs) != 0 {
+		handler.rejectOperation(response, request)
+		return
+	}
+	if body.Delivery != "" && !lookupDelivery && !target.Capabilities.InputDelivery {
 		writeError(response, http.StatusForbidden, "native input delivery is unavailable")
 		return
 	}
-	if !lookup {
+	if !lookup && !lookupDelivery {
 		var prepareErr error
 		message, prepareErr = handler.prepareAttachments(request.Context(), target, "send", body.ClientUserMessageID, message, body.AttachmentIDs)
 		if prepareErr != nil {
@@ -670,12 +682,35 @@ func (handler *Handler) send(response http.ResponseWriter, request *http.Request
 	}
 	// Validation and mutation locking used the browser context. An admitted
 	// send now owns the remaining operation budget, including receipt recording.
-	deadline, ok := request.Context().Deadline()
+	ctx, cancel := handler.sendOperationContext(request.Context())
+	defer cancel()
+
+	input := backend.SendRequest{
+		Message: message, ClientUserMessageID: body.ClientUserMessageID, Retry: body.Retry, Delivery: body.Delivery,
+	}
+	var result backend.SendResult
+	var err error
+	switch {
+	case lookupDelivery:
+		result, err = target.LookupDelivery(ctx, target.Identity, input)
+	case lookupFiles:
+		result, err = target.LookupSendAttachments(ctx, target.Identity, input, body.AttachmentIDs)
+	case lookup:
+		result, err = target.LookupSend(ctx, target.Identity, input)
+	default:
+		result, err = target.Operations.Send.Send(ctx, target.Identity, input)
+	}
+	handler.publishSendResult(response, request, result, err, body.ClientUserMessageID, body.Delivery,
+		target.LookupSend != nil || body.Delivery != "" && target.LookupDelivery != nil,
+		target.LookupSend != nil || body.Delivery != "")
+}
+
+func (handler *Handler) sendOperationContext(requestContext context.Context) (context.Context, context.CancelFunc) {
+	deadline, ok := requestContext.Deadline()
 	if !ok {
 		deadline = time.Now().Add(handler.operationTimeout)
 	}
-	ctx, cancel := context.WithDeadline(context.WithoutCancel(request.Context()), deadline)
-	defer cancel()
+	ctx, cancel := context.WithDeadline(context.WithoutCancel(requestContext), deadline)
 	if handler.shutdown != nil {
 		go func() {
 			select {
@@ -685,35 +720,28 @@ func (handler *Handler) send(response http.ResponseWriter, request *http.Request
 			}
 		}()
 	}
-	input := backend.SendRequest{
-		Message: message, ClientUserMessageID: body.ClientUserMessageID, Retry: body.Retry, Delivery: body.Delivery,
-	}
-	var result backend.SendResult
-	var err error
-	switch {
-	case lookupFiles:
-		result, err = target.LookupSendAttachments(ctx, target.Identity, input, body.AttachmentIDs)
-	case lookup:
-		result, err = target.LookupSend(ctx, target.Identity, input)
-	default:
-		result, err = target.Operations.Send.Send(ctx, target.Identity, input)
-	}
+	return ctx, cancel
+}
+
+func (handler *Handler) publishSendResult(response http.ResponseWriter, request *http.Request, result backend.SendResult, err error,
+	attempt, delivery string, checkAttempt, pending bool,
+) {
 	if result.Outcome == backend.Accepted && err == nil {
-		if target.LookupSend != nil && result.Receipt.ClientUserMessageID != body.ClientUserMessageID {
+		if checkAttempt && result.Receipt.ClientUserMessageID != attempt {
 			handler.sendError(response, request, backend.SendResult{}, errors.New("send result returned a mismatched receipt"))
 			return
 		}
 		writeJSON(response, http.StatusAccepted, result.Receipt)
 		return
 	}
-	if result.Outcome == backend.Pending && err == nil && (target.LookupSend != nil || body.Delivery != "") {
+	if result.Outcome == backend.Pending && err == nil && pending {
 		message := "Message is queued for native delivery."
-		if body.Delivery == "" {
+		if delivery == "" {
 			message = "Message delivery is pending."
 		}
 		writeJSON(response, http.StatusConflict, map[string]any{
 			"error": message, "code": "message_pending", "pending": true,
-			"clientUserMessageId": body.ClientUserMessageID, "delivery": body.Delivery,
+			"clientUserMessageId": attempt, "delivery": delivery,
 		})
 		return
 	}
@@ -883,6 +911,69 @@ func (handler *Handler) reconcileQueue(response http.ResponseWriter, request *ht
 		return
 	}
 	writeJSON(response, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (handler *Handler) queueMutate(response http.ResponseWriter, request *http.Request, target BackendTarget) {
+	if request.Method != http.MethodPost || !target.Capabilities.QueueMutate && target.LookupQueueMutation == nil {
+		handler.rejectOperation(response, request)
+		return
+	}
+	var body struct {
+		Action              backend.QueueMutationAction `json:"action"`
+		QueuedSubmissionID  string                      `json:"queuedSubmissionId"`
+		ClientUserMessageID string                      `json:"clientUserMessageId"`
+		Retry               bool                        `json:"retry"`
+		Message             json.RawMessage             `json:"message"`
+	}
+	if !handler.decode(response, request, &body) {
+		return
+	}
+	if !validOpaqueID(body.QueuedSubmissionID) || !browserAttemptPattern.MatchString(body.ClientUserMessageID) {
+		writeError(response, http.StatusBadRequest, "queued message ID is invalid")
+		return
+	}
+	input := backend.QueueMutationRequest{Action: body.Action, QueuedSubmissionID: body.QueuedSubmissionID,
+		ClientUserMessageID: body.ClientUserMessageID, Retry: body.Retry}
+	switch body.Action {
+	case backend.QueueEdit:
+		if json.Unmarshal(body.Message, &input.Message) != nil {
+			writeError(response, http.StatusBadRequest, "message and browser attempt ID are invalid")
+			return
+		}
+		input.Message = strings.TrimSpace(input.Message)
+		if input.Message == "" || len(input.Message) > handler.maxMessageBytes {
+			writeError(response, http.StatusBadRequest, "message and browser attempt ID are invalid")
+			return
+		}
+	case backend.QueueWithdraw:
+		if len(body.Message) != 0 {
+			writeError(response, http.StatusBadRequest, "request body is invalid")
+			return
+		}
+	default:
+		writeError(response, http.StatusBadRequest, "request body is invalid")
+		return
+	}
+	mutate := target.LookupQueueMutation
+	if !body.Retry {
+		if !target.Capabilities.QueueMutate || target.Operations.QueueMutate == nil {
+			handler.rejectOperation(response, request)
+			return
+		}
+		mutate = target.Operations.QueueMutate.MutateQueue
+	}
+	if mutate == nil {
+		handler.rejectOperation(response, request)
+		return
+	}
+	if err := request.Context().Err(); err != nil {
+		handler.serverError(response, request, err)
+		return
+	}
+	ctx, cancel := handler.sendOperationContext(request.Context())
+	defer cancel()
+	result, err := mutate(ctx, target.Identity, input)
+	handler.publishSendResult(response, request, result, err, body.ClientUserMessageID, "", true, true)
 }
 
 func (handler *Handler) deleteQueue(

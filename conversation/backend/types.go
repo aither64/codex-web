@@ -223,6 +223,7 @@ type PromptResponse struct {
 
 // QueueEntry is a conversation presentation value.
 type QueueEntry struct {
+	Editable            *bool        `json:"editable,omitempty"`
 	DisplayText         *string      `json:"displayText,omitempty"`
 	Attachments         []Attachment `json:"attachments,omitempty"`
 	ID                  string       `json:"id"`

@@ -462,6 +462,9 @@ export function createConversationClient(options) {
     models: async (options) => (await read("models", options)) || [],
     modes: async (options) => (await read("collaboration-modes", options)) || [],
     queue: async (options) => (await read("queue", options)) || [],
+    mutateQueue: (attempt, {signal} = {}) => request("queue/mutate", {
+      method: "POST", signal, body: JSON.stringify(attempt),
+    }),
     reconcileQueue: (options = {}) => request("queue/reconcile", {method: "POST", body: "{}", signal: options.signal}),
     message: (message, clientUserMessageId, retry = false, attachments = [], delivery = undefined) => request("message", {
       method: "POST", body: JSON.stringify({message, clientUserMessageId, retry, ...(delivery ? {delivery} : {}), ...(attachments.length ? {attachmentIds: attachmentIDs(attachments)} : {})}),
