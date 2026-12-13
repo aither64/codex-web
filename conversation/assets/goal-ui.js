@@ -93,7 +93,8 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
   const fieldSupported = typeof directory.goalField === "function" && typeof directory.canReadField === "function";
   const fields = fieldSupported || writing ? element("div") : null;
   const goal = fields && element("select");
-  const field = fieldSupported && element("select"), showField = fieldSupported && button("Show field");
+  const field = fieldSupported ? element("select") : null;
+  const showField = fieldSupported ? button("Show field") : null;
   const label = (name, control) => {
     const node = element("label", name);
     node.append(control);
