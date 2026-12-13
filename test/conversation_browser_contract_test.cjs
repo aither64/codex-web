@@ -780,42 +780,47 @@ class MemoryStorage {
   // Mount the shared Goals controls on the established dialog and form.
   {
     const {mountGoalView} = await import("../conversation/assets/conversation.js");
+    function createGoalControls() {
+      const elements = new Map();
+      const document = Object.assign(new EventTarget(), {
+        hidden: false, getElementById: name => elements.get(name.slice(5)),
+        createElement: name => new GoalElement(name),
+      });
+      class GoalElement extends FakeElement {
+        constructor(name) { super(name); this.style = {}; }
+        before(...nodes) { for (const node of nodes) this.parentElement.insertBefore(node, this); }
+        after(node) { this.parentElement.insertBefore(node, this.parentElement.children[this.parentElement.children.indexOf(this) + 1]); }
+        contains(node) { return this.descendants().includes(node); }
+        focus() { document.activeElement = this; }
+        removeAttribute(name) { delete this.attributes[name]; }
+        querySelector() { return this.children.find(child => child.name === "option" && child.value === "default"); }
+        replaceChildren(...children) {
+          super.replaceChildren(...children);
+          if (this.name === "select") this.value = children[0]?.value ?? "";
+        }
+      }
+      const root = new GoalElement("main"), actions = new GoalElement("div");
+      for (const name of ["strip", "set", "dialog", "title", "details", "summary", "objective", "status", "state",
+        "tokens", "budget", "time", "close", "edit-form", "draft", "budget-mode", "budget-draft", "budget-custom",
+        "budget-default-hint", "edit", "save", "edit-cancel", "pause", "resume", "clear", "idle-hint"]) {
+        const element = new GoalElement(name);
+        elements.set(name, element);
+        root.append(element);
+      }
+      const get = name => elements.get(name);
+      const defaultBudget = Object.assign(new GoalElement("option"), {value: "default", textContent: "Default (recommended)"});
+      get("budget-mode").append(defaultBudget);
+      actions.append(get("edit"), get("pause"), get("resume"), get("clear"), get("close"));
+      root.append(actions);
+      return {document, root, get};
+    }
     const id = directoryRows[0].id, otherID = directoryRows[1].id;
-    const elements = new Map(), writes = [], reads = [];
+    const writes = [], reads = [];
     let mayWrite = true, mayEdit = true, mayReadField = true;
     let pageScope = "set_one", status = "budget_limited", stale = true;
     let holdWrite = false, finishWrite, writeSignal, cleared = false, fieldValue = "Full original objective";
     let tokenBudget = "500", tokensUsed = "0", activeMs = "1000";
-    const document = Object.assign(new EventTarget(), {
-      hidden: false, getElementById: name => elements.get(name.slice(5)),
-      createElement: name => new GoalElement(name),
-    });
-    class GoalElement extends FakeElement {
-      constructor(name) { super(name); this.style = {}; }
-      before(...nodes) { for (const node of nodes) this.parentElement.insertBefore(node, this); }
-      after(node) { this.parentElement.insertBefore(node, this.parentElement.children[this.parentElement.children.indexOf(this) + 1]); }
-      contains(node) { return this.descendants().includes(node); }
-      focus() { document.activeElement = this; }
-      removeAttribute(name) { delete this.attributes[name]; }
-      querySelector() { return this.children.find(child => child.name === "option" && child.value === "default"); }
-      replaceChildren(...children) {
-        super.replaceChildren(...children);
-        if (this.name === "select") this.value = children[0]?.value ?? "";
-      }
-    }
-    const root = new GoalElement("main"), actions = new GoalElement("div");
-    for (const name of ["strip", "set", "dialog", "title", "details", "summary", "objective", "status", "state",
-      "tokens", "budget", "time", "close", "edit-form", "draft", "budget-mode", "budget-draft", "budget-custom",
-      "budget-default-hint", "edit", "save", "edit-cancel", "pause", "resume", "clear", "idle-hint"]) {
-      const element = new GoalElement(name);
-      elements.set(name, element);
-      root.append(element);
-    }
-    const get = name => elements.get(name);
-    const defaultBudget = Object.assign(new GoalElement("option"), {value: "default", textContent: "Default (recommended)"});
-    get("budget-mode").append(defaultBudget);
-    actions.append(get("edit"), get("pause"), get("resume"), get("clear"), get("close"));
-    root.append(actions);
+    const {document, root, get} = createGoalControls();
     const present = (body, status = 200) => ({ok: status === 200, status, json: async () => body});
     const rows = () => [{...directoryRows[1], locked: true}, {...directoryRows[0], locked: false, status,
       accounting: {tokenBudget, tokensUsed, activeMs}}];
@@ -962,6 +967,39 @@ class MemoryStorage {
     assert.equal(get("objective").textContent, "Ordinary goal");
     assert.equal(get("state").textContent, "Paused");
     assert.equal(get("budget").textContent, "No goal token budget");
+
+    // Mutation authority does not imply access to a goal field.
+    {
+      const {document, root, get} = createGoalControls();
+      const changes = [];
+      const page = {scope: "write_initial", goals: [], next: null};
+      mountGoalView({document, isCurrent: () => true, directory: {
+        goalPage: async () => page,
+        canWrite: () => true,
+        mutateGoalDirectory: async change => {
+          changes.push(change);
+          page.scope = "write_created";
+          page.goals = [directoryRows[0]];
+          return {scope: page.scope, id};
+        },
+      }});
+      assert.equal(get("edit-form").hidden, true);
+      assert(!root.descendants().some(node => node.textContent === "Show field"));
+      get("strip").click();
+      await tick();
+      assert.equal(get("dialog").open, true);
+      assert.equal(get("set").hidden, false);
+      assert.equal(get("edit").hidden, true);
+      get("set").click();
+      get("draft").value = "Goal without field access";
+      get("draft").listeners.get("input")();
+      assert.equal(get("save").disabled, false);
+      get("edit-form").listeners.get("submit")({preventDefault() {}});
+      await tick();
+      assert.deepEqual(changes, [{scope: "write_initial", action: "create", objective: "Goal without field access"}]);
+      assert.equal(get("status").textContent, "Goal saved.");
+      assert.equal(get("details").hidden, false);
+    }
   }
   for (const displayText of [undefined, "", "Readable <result>", null, 7]) {
     const entry = {kind: "userMessage", summary: "Reported result", text: "Canonical input", displayText,
