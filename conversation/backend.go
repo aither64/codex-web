@@ -56,6 +56,11 @@ type BackendTarget struct {
 	// message requests. Its presence owns every retry and never authorizes a
 	// fresh send or fallback to Operations.Send.
 	LookupSend func(context.Context, backend.Identity, backend.SendRequest) (backend.SendResult, error)
+	// LookupSendAttachments extends LookupSend to an independently authorized
+	// original file attempt. It receives the ordered original IDs and caption
+	// without preparing files. The adapter verifies its saved selection and
+	// reads only the original receipt; it never reclaims or hashes payloads.
+	LookupSendAttachments func(context.Context, backend.Identity, backend.SendRequest, []string) (backend.SendResult, error)
 	// PresentGoalField is an independently authorized, request-scoped
 	// projection of one literal directory field. Its presence never grants a
 	// directory read, and nil is a valid projected blocker or wait value.

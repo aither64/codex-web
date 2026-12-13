@@ -633,11 +633,18 @@ func (handler *Handler) send(response http.ResponseWriter, request *http.Request
 		writeError(response, http.StatusBadRequest, "message and browser attempt ID are invalid")
 		return
 	}
-	// The passive retry grant is text-only. Once selected it never falls
-	// through to attachment preparation, native delivery or a fresh Sender.
-	if lookup && (len(body.AttachmentIDs) != 0 || body.Delivery != "") {
+	// Once selected, passive lookup never enters attachment preparation or
+	// the Sender. File attempts require their own request-scoped callback.
+	lookupFiles := lookup && len(body.AttachmentIDs) != 0
+	if lookup && (body.Delivery != "" || lookupFiles && target.LookupSendAttachments == nil) {
 		handler.rejectOperation(response, request)
 		return
+	}
+	if lookupFiles {
+		if err := validateAttachmentIDs(body.AttachmentIDs); err != nil {
+			uploadError(response, err)
+			return
+		}
 	}
 	// Mode validation precedes attachment preparation: unsupported modes cannot
 	// bind uploads or cause native effects.
@@ -678,13 +685,19 @@ func (handler *Handler) send(response http.ResponseWriter, request *http.Request
 			}
 		}()
 	}
-	dispatch := target.LookupSend
-	if !lookup {
-		dispatch = target.Operations.Send.Send
-	}
-	result, err := dispatch(ctx, target.Identity, backend.SendRequest{
+	input := backend.SendRequest{
 		Message: message, ClientUserMessageID: body.ClientUserMessageID, Retry: body.Retry, Delivery: body.Delivery,
-	})
+	}
+	var result backend.SendResult
+	var err error
+	switch {
+	case lookupFiles:
+		result, err = target.LookupSendAttachments(ctx, target.Identity, input, body.AttachmentIDs)
+	case lookup:
+		result, err = target.LookupSend(ctx, target.Identity, input)
+	default:
+		result, err = target.Operations.Send.Send(ctx, target.Identity, input)
+	}
 	if result.Outcome == backend.Accepted && err == nil {
 		if target.LookupSend != nil && result.Receipt.ClientUserMessageID != body.ClientUserMessageID {
 			handler.sendError(response, request, backend.SendResult{}, errors.New("send result returned a mismatched receipt"))

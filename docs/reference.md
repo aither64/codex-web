@@ -1376,11 +1376,15 @@ permission. The handler supplies no deduplication or recovery store; the
 adapter must preserve immutable input and its original receipt across restarts.
 
 When a target sets `BackendTarget.LookupSend`, the handler routes every
-`retry:true` message to that callback, even when `Capabilities.Send` is false. A
-retry requires nonempty text without attachments or a delivery mode. The
-handler rejects other retry shapes before preparing attachments or calling
-either operation. A failed lookup never falls through to `Operations.Send`. For
-a direct text message or its retry, `Accepted` requires a receipt for the same
+`retry:true` message to passive recovery, even when `Capabilities.Send` is
+false. The original text attempt uses `LookupSend`. A separate request-scoped
+`LookupSendAttachments` callback enables recovery with the original ordered,
+distinct attachment IDs and canonical caption, including an empty caption for
+a file-only attempt. The adapter matches those inputs and the saved selection
+against its retained attempt, then observes the original receipt. Recovery
+never prepares, claims or hashes payloads. The handler rejects delivery modes
+and file retries without the separate callback. It never falls through to
+`Operations.Send` on a failed lookup. `Accepted` requires a receipt for the same
 browser attempt. The handler returns the receipt as supplied. `Pending` returns
 `409 message_pending` with that attempt ID and an empty delivery mode. Targets
 that omit `LookupSend` keep their existing send and retry behavior.
