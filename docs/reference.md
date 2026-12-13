@@ -1375,15 +1375,15 @@ may be retryable. Empty or unrecognized outcomes fail without granting resend
 permission. The handler supplies no deduplication or recovery store; the
 adapter must preserve immutable input and its original receipt across restarts.
 
-When a target sets `BackendTarget.LookupSend`, the handler routes every
-`retry:true` message to passive recovery, even when `Capabilities.Send` is
+When a target sets `BackendTarget.LookupSend`, the handler routes plain-mode
+`retry:true` messages to passive recovery, even when `Capabilities.Send` is
 false. The original text attempt uses `LookupSend`. A separate request-scoped
 `LookupSendAttachments` callback enables recovery with the original ordered,
 distinct attachment IDs and canonical caption, including an empty caption for
 a file-only attempt. The adapter matches those inputs and the saved selection
 against its retained attempt, then observes the original receipt. Recovery
-never prepares, claims or hashes payloads. The handler rejects delivery modes
-and file retries without the separate callback. It never falls through to
+never prepares, claims or hashes payloads. File retries require the separate
+callback. A failed passive lookup never falls through to
 `Operations.Send` on a failed lookup. `Accepted` requires a receipt for the same
 browser attempt. The handler returns the receipt as supplied. `Pending` returns
 `409 message_pending` with that attempt ID and an empty delivery mode. Targets
@@ -1395,10 +1395,31 @@ backend's existing send behavior. A `409 message_pending` response with
 `pending: true`, the original `clientUserMessageId` and matching `delivery`
 confirms that the native runtime queued the input. It does not confirm delivery
 or supply a turn ID. Keep the original message ID, text, attachments and delivery
-mode while the adapter reconciles the pending operation. On targets without
-`LookupSend`, a retry with a delivery mode checks the original operation without
-queuing it again. Targets with `LookupSend` reject retries that specify a
-delivery mode.
+mode while the adapter reconciles the pending operation.
+
+An adapter can offer `BackendTarget.LookupDelivery` for text-only
+`retry:true` requests with either delivery mode. This callback is independent
+of fresh `Send` and `InputDelivery` capability. It checks the original mode,
+message and saved selection before returning the original receipt or its
+pending or unknown state. The handler rejects attachments before preparation
+on this path, including on fresh mode sends to the same target. If a target
+provides only `LookupSend`, mode-bearing retries are refused. Targets that
+provide neither callback retain their existing delivery behavior.
+
+`Operations.QueueRead` can expose backend-scoped, opaque queue entry IDs.
+`QueueEntry.Editable` is optional and true only when the adapter permits
+replacement of the displayed entry. A target can opt in to
+`POST queue/mutate` with `Capabilities.QueueMutate` and
+`Operations.QueueMutate`. Supply `action` as `edit` or `withdraw`, the
+displayed `queuedSubmissionId`, a fresh `clientUserMessageId` and `retry: false`.
+Send `message` for an edit and omit it for withdrawal.
+`client.mutateQueue(attempt, {signal})` calls the same route.
+Save the exact attempt before posting. To check delivery, resend it with
+`retry: true` only. The optional `LookupQueueMutation` callback observes that
+attempt independently of the current list and fresh mutation permissions.
+Both paths use the message delivery outcomes. A 202 receipt must identify
+the original browser attempt. The legacy queue writer, DELETE, reconcile
+and start operations retain their separate capabilities.
 
 `Page`, `Respond`, `PendingRevision`, `QueueCompletion` and `Activity` are
 separate optional groups. Missing paging returns 501; missing activity returns
