@@ -66,16 +66,18 @@ type GoalDirectoryContinuation string
 type GoalDirectoryStatus string
 
 const (
-	GoalDirectoryActive    GoalDirectoryStatus = "active"
-	GoalDirectoryPaused    GoalDirectoryStatus = "paused"
-	GoalDirectoryBlocked   GoalDirectoryStatus = "blocked"
-	GoalDirectoryCompleted GoalDirectoryStatus = "completed"
-	GoalDirectoryCancelled GoalDirectoryStatus = "cancelled"
-	GoalDirectoryReplaced  GoalDirectoryStatus = "replaced"
+	GoalDirectoryActive        GoalDirectoryStatus = "active"
+	GoalDirectoryPaused        GoalDirectoryStatus = "paused"
+	GoalDirectoryBlocked       GoalDirectoryStatus = "blocked"
+	GoalDirectoryUsageLimited  GoalDirectoryStatus = "usage_limited"
+	GoalDirectoryBudgetLimited GoalDirectoryStatus = "budget_limited"
+	GoalDirectoryCompleted     GoalDirectoryStatus = "completed"
+	GoalDirectoryCancelled     GoalDirectoryStatus = "cancelled"
+	GoalDirectoryReplaced      GoalDirectoryStatus = "replaced"
 )
 
-// GoalDirectoryEntry is the bounded lifecycle projection for one goal. It
-// intentionally carries no objective, budget, accounting or timestamps.
+// GoalDirectoryEntry is the bounded lifecycle projection for one goal.
+// Literal wording requires a separate field read.
 type GoalDirectoryEntry struct {
 	ID         string
 	Status     GoalDirectoryStatus
@@ -84,6 +86,21 @@ type GoalDirectoryEntry struct {
 	Turns      int64
 	Parent     *string
 	ReplacedBy *string
+	Accounting *GoalDirectoryAccounting
+}
+
+// GoalDirectoryAccounting is an optional accounting projection. A nil
+// projection means the budget is unknown. A nil TokenBudget in a supplied
+// projection means unlimited. Nil usage or active time means unknown.
+type GoalDirectoryAccounting struct {
+	TokenBudget *int64
+	TokensUsed  *int64
+	ActiveMS    *int64
+}
+
+func (a *GoalDirectoryAccounting) valid() bool {
+	return a == nil || (a.TokenBudget == nil || *a.TokenBudget > 0) &&
+		(a.TokensUsed == nil || *a.TokensUsed >= 0) && (a.ActiveMS == nil || *a.ActiveMS >= 0)
 }
 
 // Valid checks the closed shared projection. Revision is a wording counter;
@@ -94,12 +111,13 @@ func (entry GoalDirectoryEntry) Valid() bool {
 	}
 	switch entry.Status {
 	case GoalDirectoryActive, GoalDirectoryPaused, GoalDirectoryBlocked,
-		GoalDirectoryCompleted, GoalDirectoryCancelled, GoalDirectoryReplaced:
+		GoalDirectoryCompleted, GoalDirectoryCancelled, GoalDirectoryReplaced,
+		GoalDirectoryUsageLimited, GoalDirectoryBudgetLimited:
 	default:
 		return false
 	}
 	return (entry.Parent == nil || validGoalDirectoryID(*entry.Parent)) &&
-		(entry.ReplacedBy == nil || validGoalDirectoryID(*entry.ReplacedBy))
+		(entry.ReplacedBy == nil || validGoalDirectoryID(*entry.ReplacedBy)) && entry.Accounting.valid()
 }
 
 func validGoalDirectoryID(id string) bool {
@@ -202,6 +220,33 @@ const (
 	GoalResume GoalAction = "resume"
 	GoalClear  GoalAction = "clear"
 )
+
+// GoalDirectoryMutation addresses a row in the original opaque observation.
+// ID is empty only for Create. TokenBudget retains the singleton's omitted,
+// null and explicit positive value semantics.
+type GoalDirectoryMutation struct {
+	Scope       GoalDirectoryScope
+	ID          string
+	Action      GoalAction
+	Objective   *string
+	TokenBudget GoalBudgetUpdate
+}
+
+// GoalDirectoryMutationResult identifies the applied goal and its resulting
+// observation. An exact no-op may retain the same scope.
+type GoalDirectoryMutationResult struct {
+	ID    string
+	Scope GoalDirectoryScope
+}
+
+// GoalDirectoryWriter is independent of the directory reader and singleton
+// writer. The adapter must bind Scope to the exact trusted Identity and the
+// current goal set atomically with the effect. It owns live action admission,
+// complete wording checks for edits and receipt handling for uncertain effects.
+// The caller makes no automatic retry.
+type GoalDirectoryWriter interface {
+	MutateGoalDirectory(context.Context, Identity, GoalDirectoryMutation) (GoalDirectoryMutationResult, error)
+}
 
 type GoalMutation struct {
 	Action           GoalAction       `json:"action"`

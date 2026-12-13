@@ -108,6 +108,8 @@ type Operations struct {
 	Activity        ActivityProvider
 	ProviderInfo    ProviderInfoReader
 	WorkerProvider  WorkerProviderClient
+
+	GoalDirectoryWrite GoalDirectoryWriter
 }
 
 type SendRequest struct {

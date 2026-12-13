@@ -227,6 +227,18 @@ class MemoryStorage {
   await assert.rejects(crossedFieldClient.goalField({
     scope: "scope_one", id: directoryRows[0].id, field: "objective",
   }), /Invalid goal field response/);
+  const directoryID = directoryRows[0].id;
+  const crossedDirectoryMutation = createConversationClient({id: "opaque", fetch: async () => ({
+    ok: true, status: 200, json: async () => ({scope: "set_new", id: directoryRows[1].id}),
+  })});
+  await assert.rejects(crossedDirectoryMutation.mutateGoalDirectory({scope: "set_old", id: directoryID, action: "pause"}),
+    /Invalid goal change result/);
+  const invalidAccountingClient = createConversationClient({id: "opaque", fetch: async () => ({
+    ok: true, status: 200, json: async () => ({scope: "set_old", next: null, goals: [{
+      ...directoryRows[0], accounting: {tokenBudget: null, tokensUsed: "0", activeMs: "9223372036854775808"},
+    }]}),
+  })});
+  await assert.rejects(invalidAccountingClient.goalPage({accounting: true}), /Invalid goal directory accounting/);
   let stopAttempts = 0;
   const partialStop = {goalPaused: true, interrupted: false, idle: false, interruptError: "unconfirmed"};
   const stopClient = createConversationClient({id: "opaque", fetch: async () => {
@@ -756,6 +768,192 @@ class MemoryStorage {
     createTextNode: text => Object.assign(new FakeElement("#text"), {textContent: text}),
     createElementNS: (_namespace, name) => new FakeElement(name),
   };
+  // Mount the shared Goals controls on the established dialog and form.
+  {
+    const {mountGoalView} = await import("../conversation/assets/conversation.js");
+    const id = directoryRows[0].id, otherID = directoryRows[1].id;
+    const elements = new Map(), writes = [], reads = [];
+    let mayWrite = true, mayEdit = true, mayReadField = true;
+    let pageScope = "set_one", status = "budget_limited", stale = true;
+    let holdWrite = false, finishWrite, writeSignal, cleared = false, fieldValue = "Full original objective";
+    let tokenBudget = "500", tokensUsed = "0", activeMs = "1000";
+    const document = Object.assign(new EventTarget(), {
+      hidden: false, getElementById: name => elements.get(name.slice(5)),
+      createElement: name => new GoalElement(name),
+    });
+    class GoalElement extends FakeElement {
+      constructor(name) { super(name); this.style = {}; }
+      before(...nodes) { for (const node of nodes) this.parentElement.insertBefore(node, this); }
+      after(node) { this.parentElement.insertBefore(node, this.parentElement.children[this.parentElement.children.indexOf(this) + 1]); }
+      contains(node) { return this.descendants().includes(node); }
+      focus() { document.activeElement = this; }
+      removeAttribute(name) { delete this.attributes[name]; }
+      querySelector() { return this.children.find(child => child.name === "option" && child.value === "default"); }
+      replaceChildren(...children) {
+        super.replaceChildren(...children);
+        if (this.name === "select") this.value = children[0]?.value ?? "";
+      }
+    }
+    const root = new GoalElement("main"), actions = new GoalElement("div");
+    for (const name of ["strip", "set", "dialog", "title", "details", "summary", "objective", "status", "state",
+      "tokens", "budget", "time", "close", "edit-form", "draft", "budget-mode", "budget-draft", "budget-custom",
+      "budget-default-hint", "edit", "save", "edit-cancel", "pause", "resume", "clear", "idle-hint"]) {
+      const element = new GoalElement(name);
+      elements.set(name, element);
+      root.append(element);
+    }
+    const get = name => elements.get(name);
+    const defaultBudget = Object.assign(new GoalElement("option"), {value: "default", textContent: "Default (recommended)"});
+    get("budget-mode").append(defaultBudget);
+    actions.append(get("edit"), get("pause"), get("resume"), get("clear"), get("close"));
+    root.append(actions);
+    const present = (body, status = 200) => ({ok: status === 200, status, json: async () => body});
+    const rows = () => [{...directoryRows[1], locked: true}, {...directoryRows[0], locked: false, status,
+      accounting: {tokenBudget, tokensUsed, activeMs}}];
+    const client = createConversationClient({id: "opaque", basePath: "/shared", fetch: async (path, options) => {
+      const query = new URL(path, "https://example.test").searchParams;
+      assert.equal(query.get("view"), "directory");
+      if (options.method === "POST") {
+        assert.equal(path, "/shared/conversations/opaque/goal?view=directory");
+        const change = JSON.parse(options.body);
+        writes.push(change);
+        assert.equal(change.scope, pageScope);
+        if (holdWrite) {
+          writeSignal = options.signal;
+          return new Promise(resolve => {finishWrite = () => resolve(present({scope: "set_late", id}));});
+        }
+        if (stale) {
+          stale = false;
+          pageScope = "set_two";
+          tokenBudget = "700";
+          fieldValue = "Changed by another caller";
+          return present({code: "goal_stale", error: "private diagnostic"}, 409);
+        }
+        pageScope += "_updated";
+        if (change.action === "resume") status = "active";
+        if (change.action === "pause") status = "paused";
+        if (change.action === "clear") cleared = true;
+        if (change.action === "create") {status = "active"; cleared = false;}
+        if (change.action === "edit" && Object.hasOwn(change, "tokenBudget")) tokenBudget = change.tokenBudget;
+        return present({scope: pageScope, id: change.id ?? id});
+      }
+      reads.push(Object.fromEntries(query));
+      if (query.has("field")) return present({scope: pageScope, id, field: "objective", value: fieldValue});
+      assert.equal(query.get("accounting"), "true");
+      return present({scope: pageScope, goals: cleared ? [rows()[0]] : rows(), next: null});
+    }});
+    const view = mountGoalView({document, isCurrent: () => true, confirm: () => true,
+      directory: {accounting: true, goalPage: client.goalPage, goalField: client.goalField,
+        readEditObjective: client.goalField, canReadField: () => mayReadField, canEditObjective: () => mayEdit,
+        canWrite: () => mayWrite, mutateGoalDirectory: client.mutateGoalDirectory}});
+    const tick = () => new Promise(resolve => setImmediate(resolve));
+    const submit = () => get("edit-form").listeners.get("submit")({preventDefault() {}});
+    const selectGoal = value => {
+      const control = root.descendants().find(node => node.name === "select" && node !== get("budget-mode"));
+      control.value = value;
+      control.listeners.get("change")();
+    };
+    assert.deepEqual(reads, []);
+    get("strip").click();
+    await tick();
+    assert.equal(reads.length, 1, "opening Goals reads only one page");
+    assert(root.descendants().some(node => node.textContent === "0 tokens used"));
+    assert(root.descendants().some(node => node.textContent === "Active for 1 second"));
+    assert(root.descendants().some(node => node.textContent === "Token budget unknown"));
+    selectGoal(otherID);
+    assert.equal(get("edit").hidden, true, "locked row cannot open the editor");
+    selectGoal(id);
+    get("edit").click();
+    await tick();
+    assert.equal(reads.length, 2, "Edit explicitly obtains the original objective once");
+    assert.equal(get("draft").value, "Full original objective");
+    get("draft").value = "  Keep my draft  ";
+    get("draft").listeners.get("input")();
+    submit();
+    await tick();
+    assert.equal(reads.length, 3, "conflict reloads the directory once");
+    assert.equal(writes.length, 1);
+    assert.deepEqual(writes[0], {scope: "set_one", action: "edit", id, objective: "Keep my draft"});
+    assert.equal(get("draft").value, "  Keep my draft  ");
+    assert.match(get("status").textContent, /Review the current goal and your draft/);
+    assert(get("save").disabled);
+    submit();
+    assert.equal(writes.length, 1, "conflict cannot silently rebase a draft");
+    get("edit").click();
+    await tick();
+    assert.equal(get("draft").value, "  Keep my draft  ");
+    assert.equal(get("budget-draft").value, "700", "rebase refreshes untouched budget");
+    assert.equal(get("objective").textContent, "Changed by another caller", "explicit edit shows current wording beside the dirty draft");
+    submit();
+    await tick();
+    assert.deepEqual(writes[1], {scope: "set_two", action: "edit", id, objective: "Keep my draft"});
+    assert.equal(get("draft").value, "");
+    assert.equal(get("status").textContent, "Goal saved.");
+
+    get("edit").click();
+    await tick();
+    get("budget-mode").value = "default";
+    get("budget-mode").listeners.get("change")();
+    submit();
+    await tick();
+    assert.deepEqual(writes[2], {scope: "set_two_updated", action: "edit", id, tokenBudget: null});
+    assert(root.descendants().some(node => node.textContent === "No goal token budget"));
+    get("resume").click();
+    await tick();
+    get("pause").click();
+    await tick();
+    get("clear").click();
+    await tick();
+    assert.deepEqual(writes.slice(3).map(change => [change.action, change.id]), [["resume", id], ["pause", id], ["clear", id]]);
+    get("set").click();
+    get("draft").value = "New goal";
+    get("draft").listeners.get("input")();
+    submit();
+    await tick();
+    assert.deepEqual(writes[6], {scope: "set_two_updated_updated_updated_updated_updated", action: "create", objective: "New goal"});
+    assert.equal(get("status").textContent, "Goal saved.");
+
+    holdWrite = true;
+    get("edit").click();
+    await tick();
+    get("draft").value = "In-flight edit";
+    get("draft").listeners.get("input")();
+    submit();
+    await tick();
+    mayEdit = false;
+    view.refreshAccess();
+    assert(writeSignal.aborted);
+    assert.equal(get("draft").value, "", "withdrawing the edit grant clears the full-wording draft");
+    finishWrite();
+    await tick();
+    assert.equal(writes.length, 8, "authority withdrawal must not replay");
+    assert.match(get("status").textContent, /Could not confirm/);
+    const reloadGoals = root.descendants().find(node => node.textContent === "Reload goals");
+    reloadGoals.click();
+    await tick();
+    get("pause").click();
+    await tick();
+    mayWrite = false;
+    view.refreshAccess();
+    assert(writeSignal.aborted);
+    finishWrite();
+    await tick();
+    assert.equal(writes.length, 9);
+    mayReadField = false;
+    view.refreshAccess();
+    assert.equal(get("edit").hidden, true);
+    assert.equal(root.descendants().find(node => node.textContent === "Show field").hidden, true);
+    assert.equal(get("details").hidden, false, "independent metadata stays visible");
+    view.invalidate();
+    assert.equal(get("dialog").open, false);
+
+    const singleton = mountGoalView({document, isCurrent: () => true});
+    singleton.apply({snapshot: {threadId: "thread", goal: {threadId: "thread", objective: "Ordinary goal",
+      status: "paused", tokenBudget: null, tokensUsed: 0, timeUsedSeconds: 0, createdAt: 1, updatedAt: 1}}});
+    assert.equal(get("objective").textContent, "Ordinary goal");
+    assert.equal(get("state").textContent, "Paused");
+    assert.equal(get("budget").textContent, "No goal token budget");
+  }
   for (const displayText of [undefined, "", "Readable <result>", null, 7]) {
     const entry = {kind: "userMessage", summary: "Reported result", text: "Canonical input", displayText,
       details: "Complete original <evidence>", activity: {status: "passed"}};

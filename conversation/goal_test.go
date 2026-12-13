@@ -759,3 +759,187 @@ func TestScopedNativeGoalStatusActionsRemainUnchanged(t *testing.T) {
 		})
 	}
 }
+
+type goalDirectoryWriterFunc func(context.Context, backend.Identity, backend.GoalDirectoryMutation) (backend.GoalDirectoryMutationResult, error)
+
+func (f goalDirectoryWriterFunc) MutateGoalDirectory(ctx context.Context, id backend.Identity, change backend.GoalDirectoryMutation) (backend.GoalDirectoryMutationResult, error) {
+	return f(ctx, id, change)
+}
+
+func TestGoalDirectoryHTTPMutation(t *testing.T) {
+	id := goalDirectoryTestID(65)
+	for _, test := range []struct {
+		name, change, code    string
+		deny, unsupported     bool
+		duplicateOrigin       bool
+		oversize              bool
+		origin                string
+		producerErr           error
+		cross, cancel         bool
+		wantStatus, wantCalls int
+		wantAction            backend.GoalAction
+		budget                string
+	}{
+		{name: "create default", change: `"action":"create","objective":"  New goal  "`, wantStatus: 200, wantCalls: 1, wantAction: backend.GoalCreate},
+		{name: "edit preserves budget", change: `"action":"edit","id":"` + id + `","objective":"Reword"`, wantStatus: 200, wantCalls: 1, wantAction: backend.GoalEdit},
+		{name: "edit clears budget", change: `"action":"edit","id":"` + id + `","tokenBudget":null`, wantStatus: 200, wantCalls: 1, wantAction: backend.GoalEdit, budget: "null"},
+		{name: "edit sets exact budget", change: `"action":"edit","id":"` + id + `","tokenBudget":9223372036854775807`, wantStatus: 200, wantCalls: 1, wantAction: backend.GoalEdit, budget: "9223372036854775807"},
+		{name: "pause", change: `"action":"pause","id":"` + id + `"`, wantStatus: 200, wantCalls: 1, wantAction: backend.GoalPause},
+		{name: "resume", change: `"action":"resume","id":"` + id + `"`, wantStatus: 200, wantCalls: 1, wantAction: backend.GoalResume},
+		{name: "clear", change: `"action":"clear","id":"` + id + `"`, wantStatus: 200, wantCalls: 1, wantAction: backend.GoalClear},
+		{name: "read grant only", deny: true, wantStatus: 403},
+		{name: "opaque origin rejection", origin: "https://other.example.test", wantStatus: 403},
+		{name: "ambiguous origin rejection", duplicateOrigin: true, wantStatus: 403},
+		{name: "body bound", oversize: true, wantStatus: 413},
+		{name: "singleton writer is not directory support", unsupported: true, wantStatus: 501, code: "goal_unsupported"},
+		{name: "stale", producerErr: backend.ErrGoalStale, wantStatus: 409, code: "goal_stale", wantCalls: 1},
+		{name: "missing", producerErr: backend.ErrGoalMissing, wantStatus: 404, code: "goal_missing", wantCalls: 1},
+		{name: "disabled", producerErr: backend.ErrGoalDisabled, wantStatus: 503, code: "goal_disabled", wantCalls: 1},
+		{name: "busy", producerErr: backend.ErrGoalEditBusy, wantStatus: 409, code: "goal_busy", wantCalls: 1},
+		{name: "uncertain", producerErr: backend.ErrGoalOutcomeUnknown, wantStatus: 503, code: "goal_outcome_unknown", wantCalls: 1},
+		{name: "private diagnostic", producerErr: errors.New("private adapter diagnostic"), wantStatus: 503, code: "goal_unavailable", wantCalls: 1},
+		{name: "crossed result", cross: true, wantStatus: 503, code: "goal_outcome_unknown", wantCalls: 1},
+		{name: "canceled result", cancel: true, wantStatus: 503, code: "goal_outcome_unknown", wantCalls: 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			identity := backend.Identity{BackendID: "fixture", ScopeKey: "trusted_scope", ConversationID: "native_target", Directory: "/workspace", Generation: "one"}
+			reader := &goalDirectoryFixture{want: identity}
+			singleton := &goalFixtureProvider{}
+			lock := NewMutationLock()
+			calls := 0
+			write := goalDirectoryWriterFunc(func(ctx context.Context, got backend.Identity, change backend.GoalDirectoryMutation) (backend.GoalDirectoryMutationResult, error) {
+				calls++
+				action := test.wantAction
+				if action == "" {
+					action = backend.GoalEdit
+				}
+				if got != identity || change.Scope != "scope_one" || change.Action != action ||
+					(action == backend.GoalCreate && change.ID != "" || action != backend.GoalCreate && change.ID != id) {
+					t.Fatalf("crossed writer admission: %+v %+v", got, change)
+				}
+				if len(lock.(*mutationLock).permit) != 0 {
+					t.Fatal("mutation lock was not held")
+				}
+				if action == backend.GoalCreate && (change.Objective == nil || *change.Objective != "New goal") {
+					t.Fatalf("unexpected create objective: %v", change.Objective)
+				}
+				budget, err := json.Marshal(change.TokenBudget)
+				if err != nil || change.TokenBudget.Present != (test.budget != "") ||
+					change.TokenBudget.Present && string(budget) != test.budget {
+					t.Fatalf("budget = %+v (%s)", change.TokenBudget, budget)
+				}
+				if test.cancel {
+					cancel()
+				}
+				resultID := id
+				if test.cross {
+					resultID = goalDirectoryTestID(66)
+				}
+				return backend.GoalDirectoryMutationResult{ID: resultID, Scope: "scope_two"}, test.producerErr
+			})
+			logger := new(bytes.Buffer)
+			handler, err := NewBackendHandler(BackendOptions{
+				AllowedOrigins: []string{"https://example.test"}, Logger: log.New(logger, "", 0),
+				Resolver: BackendResolverFunc(func(_ context.Context, request ResolveRequest) (BackendTarget, error) {
+					if !request.Mutation || request.Method != http.MethodPost || request.ID != "opaque" || request.Operation != "goal" {
+						t.Fatalf("unexpected resolve: %+v", request)
+					}
+					ops := backend.Operations{Verify: reader, GoalDirectory: reader, GoalWrite: singleton}
+					if !test.unsupported {
+						ops.GoalDirectoryWrite = write
+					}
+					return BackendTarget{
+						Identity: identity, Operations: ops, Capabilities: Capabilities{GoalRead: true, GoalWrite: !test.deny}, MutationLock: lock,
+					}, nil
+				}),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			change := test.change
+			if change == "" {
+				change = `"action":"edit","id":"` + id + `","objective":"Reword"`
+			}
+			payload := `{"scope":"scope_one",` + change + `}`
+			if test.oversize {
+				payload += strings.Repeat(" ", maxGoalBodyBytes)
+			}
+			req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/codex/conversations/opaque/goal?view=directory", strings.NewReader(payload))
+			origin := test.origin
+			if origin == "" {
+				origin = "https://example.test"
+			}
+			req.Header.Set("Origin", origin)
+			if test.duplicateOrigin {
+				req.Header.Add("Origin", "https://other.example.test")
+			}
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, req)
+			body := response.Body.String()
+			if response.Code != test.wantStatus || calls != test.wantCalls || reader.pageCalls != 0 ||
+				reader.fieldCalls != 0 || singleton.writes != 0 || strings.Contains(body+logger.String(), "private adapter diagnostic") {
+				t.Fatalf("status = %d, calls = %d, reads = %d/%d, body = %s", response.Code, calls, reader.pageCalls, reader.fieldCalls, body)
+			}
+			if test.code != "" && (!strings.Contains(body, `"code":"`+test.code+`"`) ||
+				strings.Contains(body, "scope_two") || strings.Contains(body, id)) {
+				t.Fatalf("unexpected private error: %s", body)
+			}
+			if test.wantStatus == 200 && body != `{"id":"`+id+`","scope":"scope_two"}`+"\n" {
+				t.Fatalf("unexpected result: %s", body)
+			}
+		})
+	}
+}
+
+func TestGoalDirectoryMutationRejectsMalformedSelections(t *testing.T) {
+	id := goalDirectoryTestID(1)
+	for _, body := range []string{
+		`{}`, `[]`, `{"scope":"first","scope":"second","action":"create","objective":"Goal"}`,
+		`{"scope":"old/scope","action":"create","objective":"Goal"}`,
+		`{"scope":"s","action":"create","id":null,"objective":"Goal"}`,
+		`{"scope":"s","action":"create","id":"` + id + `","objective":"Goal"}`,
+		`{"scope":"s","action":"create","tokenBudget":12}`,
+		`{"scope":"s","action":"edit","objective":"Goal"}`,
+		`{"scope":"s","action":"edit","id":"` + id + `","objective":null}`,
+		`{"scope":"s","action":"edit","id":"` + id + `","objective":"\u0000"}`,
+		`{"scope":"s","action":"edit","id":"` + id + `","tokenBudget":0}`,
+		`{"scope":"s","action":"edit","id":"` + id + `","tokenBudget":9223372036854775808}`,
+		`{"scope":"s","action":"pause","id":"` + id + `","tokenBudget":null}`,
+		`{"scope":"s","action":"clear","id":"` + id + `","expectedThreadId":"native"}`,
+		`{"scope":"s","action":"replace","id":"` + id + `","objective":"Goal"}`,
+		`{"scope":"s","action":"create","objective":"` + strings.Repeat("😀", 4001) + `"}`,
+	} {
+		if _, ok := decodeGoalDirectoryMutation([]byte(body)); ok {
+			t.Fatalf("accepted malformed mutation with body length %d", len(body))
+		}
+	}
+}
+
+func TestGoalDirectoryHTTPNegotiatesAccounting(t *testing.T) {
+	identity := backend.Identity{BackendID: "fixture", ScopeKey: "member", ConversationID: "trusted", Directory: "/workspace", Generation: "one"}
+	rows := goalDirectoryTestPage(3, 0)
+	zero, maximum := int64(0), int64(9223372036854775807)
+	rows[0].Accounting = &backend.GoalDirectoryAccounting{TokenBudget: &maximum, TokensUsed: &zero, ActiveMS: &maximum}
+	rows[1].Accounting = &backend.GoalDirectoryAccounting{}
+	fixture := &goalDirectoryFixture{want: identity, pages: map[backend.GoalDirectoryContinuation]backend.GoalDirectoryPage{
+		"": {Scope: "scope_one", Goals: rows},
+	}}
+	handler, _ := goalDirectoryHandler(t, fixture, nil)
+	legacy := goalRequest(handler, http.MethodGet, "goal?view=directory", "")
+	if legacy.Code != 200 || strings.Contains(legacy.Body.String(), "accounting") {
+		t.Fatalf("legacy directory response = %d %s", legacy.Code, legacy.Body)
+	}
+	rows[0].Status = backend.GoalDirectoryBudgetLimited
+	accounting := goalRequest(handler, http.MethodGet, "goal?view=directory&accounting=true", "")
+	var page goalDirectoryPage
+	if json.Unmarshal(accounting.Body.Bytes(), &page) != nil || accounting.Code != 200 || len(page.Goals) != 3 ||
+		page.Goals[0].Accounting == nil || page.Goals[0].Accounting.TokenBudget == nil || *page.Goals[0].Accounting.TokenBudget != "9223372036854775807" ||
+		page.Goals[0].Accounting.TokensUsed == nil || *page.Goals[0].Accounting.TokensUsed != "0" ||
+		page.Goals[0].Accounting.ActiveMS == nil || *page.Goals[0].Accounting.ActiveMS != "9223372036854775807" ||
+		page.Goals[0].Status != backend.GoalDirectoryBudgetLimited || page.Goals[1].Accounting == nil ||
+		*page.Goals[1].Accounting != (goalDirectoryAccounting{}) || page.Goals[2].Accounting != nil || fixture.fieldCalls != 0 {
+		t.Fatalf("accounting projection = %d %s", accounting.Code, accounting.Body)
+	}
+}
