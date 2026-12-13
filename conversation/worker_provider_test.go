@@ -178,6 +178,33 @@ func TestWorkerProviderExplicitOnlyState(t *testing.T) {
 	}
 }
 
+func TestWorkerProviderReadOnlyObservations(t *testing.T) {
+	h, fixture, _, _ := workerProviderHandler(t, false)
+	fixture.state.Observations = &backend.WorkerProviderObservations{
+		Profiles: []backend.WorkerProviderProfileObservation{{ProviderID: "shared", State: "key_readable"}},
+		LastCompleted: &backend.WorkerProviderCompletedRoute{
+			ProviderID: "subscription", Model: "old", ReasoningEffort: "high", Fallback: true,
+		},
+	}
+	w := providerHTTP(h, http.MethodGet, "worker-provider", "")
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"fallback":null`) ||
+		!strings.Contains(w.Body.String(), `"lastCompleted":{"providerId":"subscription"`) {
+		t.Fatalf("read observations = %d %s", w.Code, w.Body.String())
+	}
+	id := "subscription"
+	receipt := backend.WorkerProviderOperation{
+		OperationID: providerAttempt, State: "completed", Applied: &fixture.state,
+		Requested: backend.WorkerProviderChange{OperationID: providerAttempt, ExpectedRevision: "rev:one", ProviderID: &id},
+	}
+	if validWorkerProviderOperation(receipt, providerAttempt) {
+		t.Fatal("operation receipt included passive observations")
+	}
+	fixture.state.Observations.Profiles[0].State = "raw-provider-error"
+	if got := providerHTTP(h, http.MethodGet, "worker-provider", ""); got.Code == http.StatusOK {
+		t.Fatal("read accepted an unrecognized profile status")
+	}
+}
+
 func TestWorkerProviderExplicitOnlyStateRejectsContradictions(t *testing.T) {
 	base := backend.WorkerProviderState{Revision: "rev:explicit", ProviderID: "subscription",
 		DefaultProviderID: "", Model: "target", ReasoningEffort: "xhigh"}
