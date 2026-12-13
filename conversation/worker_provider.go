@@ -31,6 +31,47 @@ func validWorkerProviderChange(change backend.WorkerProviderChange) bool {
 	return true
 }
 
+func validWorkerProviderObservations(value *backend.WorkerProviderObservations) bool {
+	if value == nil {
+		return true
+	}
+	if len(value.Profiles) > 16 {
+		return false
+	}
+	seen := make(map[string]bool, len(value.Profiles))
+	for _, profile := range value.Profiles {
+		if !validProviderValue(profile.ProviderID) || seen[profile.ProviderID] {
+			return false
+		}
+		switch profile.State {
+		case "key_readable", "key_unavailable", "valid", "absent", "expired", "refresh_due", "unknown":
+		default:
+			return false
+		}
+		seen[profile.ProviderID] = true
+	}
+	validRoute := func(provider, model, effort string) bool {
+		return validProviderValue(provider) && validProviderValue(model) && validProviderValue(effort)
+	}
+	if f := value.Fallback; f != nil && !validRoute(f.ProviderID, f.Model, f.ReasoningEffort) {
+		return false
+	}
+	if r := value.LastCompleted; r != nil && !validRoute(r.ProviderID, r.Model, r.ReasoningEffort) {
+		return false
+	}
+	if fallback := value.FallbackStatus; fallback != nil {
+		if fallback.Program != nil && *fallback.Program != "daybreak_blue" && *fallback.Program != "daybreak_red" {
+			return false
+		}
+		switch fallback.Status {
+		case "checking", "unavailable", "interrupted", "requested", "failed", "accepted":
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 func validWorkerProviderState(state backend.WorkerProviderState) bool {
 	if !validProviderValue(state.Revision) || !validProviderValue(state.ProviderID) {
 		return false
@@ -49,7 +90,7 @@ func validWorkerProviderState(state backend.WorkerProviderState) bool {
 		}
 		seen[choice.ID] = true
 	}
-	return true
+	return validWorkerProviderObservations(state.Observations)
 }
 
 func validExplicitWorkerProviderResult(requested backend.WorkerProviderChange, applied backend.WorkerProviderState) bool {
@@ -65,7 +106,8 @@ func validExplicitWorkerProviderResult(requested backend.WorkerProviderChange, a
 
 func validWorkerProviderOperation(value backend.WorkerProviderOperation, id string) bool {
 	if value.OperationID != id || !validWorkerProviderChange(value.Requested) || value.Requested.OperationID != id ||
-		(value.Reason != "" && !validProviderValue(value.Reason)) || (value.Applied != nil && !validWorkerProviderState(*value.Applied)) {
+		(value.Reason != "" && !validProviderValue(value.Reason)) ||
+		(value.Applied != nil && (value.Applied.Observations != nil || !validWorkerProviderState(*value.Applied))) {
 		return false
 	}
 	switch value.State {

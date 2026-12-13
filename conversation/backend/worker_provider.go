@@ -7,14 +7,48 @@ package backend
 // Inherited=false and a complete ProviderID, Model and ReasoningEffort. Otherwise
 // empty model/effort mean unknown, never permission to apply a provider default.
 type WorkerProviderState struct {
-	Daybreak          string           `json:"daybreak,omitempty"`
-	Revision          string           `json:"revision"`
-	ProviderID        string           `json:"providerId"`
-	Inherited         bool             `json:"inherited"`
-	DefaultProviderID string           `json:"defaultProviderId"`
-	Model             string           `json:"model"`
-	ReasoningEffort   string           `json:"reasoningEffort"`
-	Choices           []ProviderChoice `json:"choices"`
+	Daybreak          string                      `json:"daybreak,omitempty"`
+	Revision          string                      `json:"revision"`
+	ProviderID        string                      `json:"providerId"`
+	Inherited         bool                        `json:"inherited"`
+	DefaultProviderID string                      `json:"defaultProviderId"`
+	Model             string                      `json:"model"`
+	ReasoningEffort   string                      `json:"reasoningEffort"`
+	Choices           []ProviderChoice            `json:"choices"`
+	Observations      *WorkerProviderObservations `json:"observations,omitempty"`
+}
+
+// WorkerProviderObservations are passive, separately optional evidence from a
+// worker read. They do not participate in selection revisions or receipts.
+type WorkerProviderObservations struct {
+	Profiles       []WorkerProviderProfileObservation `json:"profiles,omitempty"`
+	Fallback       *WorkerProviderFallbackObservation `json:"fallback"`
+	LastCompleted  *WorkerProviderCompletedRoute      `json:"lastCompleted,omitempty"`
+	FallbackStatus *WorkerProviderFallbackStatus      `json:"fallbackStatus,omitempty"`
+}
+
+type WorkerProviderProfileObservation struct {
+	ProviderID string `json:"providerId"`
+	State      string `json:"state"`
+}
+
+type WorkerProviderFallbackObservation struct {
+	ProviderID      string `json:"providerId"`
+	Model           string `json:"model"`
+	ReasoningEffort string `json:"reasoningEffort"`
+	Daybreak        bool   `json:"daybreak"`
+}
+
+type WorkerProviderCompletedRoute struct {
+	ProviderID      string `json:"providerId"`
+	Model           string `json:"model"`
+	ReasoningEffort string `json:"reasoningEffort"`
+	Fallback        bool   `json:"fallback"`
+}
+
+type WorkerProviderFallbackStatus struct {
+	Status  string  `json:"status"`
+	Program *string `json:"program"`
 }
 
 type ProviderChoice struct {

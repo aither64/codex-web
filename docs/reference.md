@@ -1517,6 +1517,13 @@ defaults affecting inheritance. A binding counter alone is insufficient.
 Read results may omit an unavailable current provider from the choices without
 pretending another provider is selected.
 
+Only `GET worker-provider` can include `observations`. The optional object
+can include local profile readiness, a frozen fallback tuple or null for
+fallback off, the last completed route, and fallback Daybreak status.
+Missing readiness or route evidence is omitted. The last completed route
+comes from the live worker and can differ from its next-turn selection.
+These observations have no effect on revisions, changes or operation receipts.
+
 An empty `defaultProviderId` means the worker requires an explicit provider. In
 this case `inherited` must be false, and `providerId`, `model` and
 `reasoningEffort` must each contain a nonblank value. The handler supplies no
