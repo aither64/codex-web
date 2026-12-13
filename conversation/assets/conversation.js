@@ -10,6 +10,7 @@ export {createDeliveryRetryScheduler} from "./delivery_retry.js?v=1";
 import {createDeliveryRetryScheduler} from "./delivery_retry.js?v=1";
 import {createDeliverySender, mountDeliveryStatuses, deliveryStatusPresentation, validateDeliveryCollection} from "./deliveries.js?v=4";
 export {mountDeliveryStatuses, validateDeliveryStatus, validateDeliveryCollection, deliveryStatusPresentation} from "./deliveries.js?v=4";
+export {mountGoalView, validGoalSnapshot, sameGoalIntent} from "./goal-ui.js?v=1";
 export {mountRetryControls, retryStatusText} from "./retry.js?v=1";
 export {mountRetryActivity, retryActivityPresentation} from "./retry_activity.js?v=2";
 import {createAsyncQuestions, bindQuestionAnswerKeyboard} from "./questions.js?v=4";
@@ -267,7 +268,7 @@ export function createTranscriptCopyButton(entry) {
 
 const goalDirectoryToken = /^[A-Za-z0-9_-]{1,256}$/;
 const goalDirectoryID = /^[0-9a-f]{32}$/;
-const goalDirectoryStatuses = new Set(["active", "paused", "blocked", "completed", "cancelled", "replaced"]);
+const goalDirectoryStatuses = new Set(["active", "paused", "blocked", "completed", "cancelled", "replaced", "usage_limited", "budget_limited"]);
 const goalDirectoryFields = new Set(["objective", "blocker", "wait_for"]);
 const signedInt64Max = "9223372036854775807";
 
@@ -299,7 +300,7 @@ function validGoalLiteral(value, field) {
   return new TextEncoder().encode(value).length <= limit;
 }
 
-function validateGoalPage(payload, cursor) {
+function validateGoalPage(payload, cursor, accounting) {
   if (!exactObjectKeys(payload, ["scope", "goals", "next"]) || typeof payload.scope !== "string" ||
       !goalDirectoryToken.test(payload.scope) ||
       !Array.isArray(payload.goals) || payload.goals.length > 64 ||
@@ -310,13 +311,24 @@ function validateGoalPage(payload, cursor) {
   }
   const seen = new Set();
   for (const row of payload.goals) {
-    if (!exactObjectKeys(row, ["id", "status", "revision", "locked", "turns", "parent", "replacedBy"]) ||
+    const keys = ["id", "status", "revision", "locked", "turns", "parent", "replacedBy"];
+    if (accounting && row && Object.hasOwn(row, "accounting")) keys.push("accounting");
+    if (!exactObjectKeys(row, keys) ||
         typeof row.id !== "string" || !goalDirectoryID.test(row.id) || seen.has(row.id) ||
         !goalDirectoryStatuses.has(row.status) ||
         !validGoalCounter(row.revision, true) || typeof row.locked !== "boolean" || !validGoalCounter(row.turns) ||
         !(row.parent === null || typeof row.parent === "string" && goalDirectoryID.test(row.parent)) ||
         !(row.replacedBy === null || typeof row.replacedBy === "string" && goalDirectoryID.test(row.replacedBy))) {
       throw new Error("Invalid goal directory response");
+    }
+    if (keys.includes("accounting")) {
+      const value = row.accounting;
+      if (!exactObjectKeys(value, ["tokenBudget", "tokensUsed", "activeMs"]) ||
+          !(value.tokenBudget === null || validGoalCounter(value.tokenBudget, true)) ||
+          !(value.tokensUsed === null || validGoalCounter(value.tokensUsed)) ||
+          !(value.activeMs === null || validGoalCounter(value.activeMs))) {
+        throw new Error("Invalid goal directory accounting");
+      }
     }
     seen.add(row.id);
   }
@@ -337,8 +349,10 @@ export function createConversationClient(options) {
   const request = async (operation, init = {}) => {
     const headers = {...(init.headers || {})};
     if (init.body !== undefined) headers["Content-Type"] = "application/json";
-    const deadline = !init.method || init.method === "GET" ? new AbortController() : null;
-    const goalRead = (operation === "goal" || operation.startsWith("goal?")) && deadline !== null;
+    const reading = !init.method || init.method === "GET";
+    const directoryMutation = operation === "goal?view=directory" && init.method === "POST";
+    const deadline = reading || directoryMutation ? new AbortController() : null;
+    const goalRead = reading && (operation === "goal" || operation.startsWith("goal?"));
     const deadlineMs = goalRead ? Math.min(refreshPolicy.readDeadlineMs, refreshPolicy.transcriptDeadlineMs / 2) : 35_000;
     const timer = deadline ? setTimeout(() => deadline.abort(new Error("Conversation request timed out")), deadlineMs) : null;
     const signals = [options.signal, init.signal, deadline?.signal].filter(Boolean);
@@ -368,9 +382,9 @@ export function createConversationClient(options) {
       return payload;
     };
     try {
-      if (!goalRead) return await perform();
-      // An optional goal read must release a joined transcript refresh even
-      // when fetch or response parsing ignores the composed abort signal.
+      if (!goalRead && !directoryMutation) return await perform();
+      // Release a joined refresh or explicit goal control even if fetch or
+      // response parsing ignores the composed abort signal.
       const canceled = new Promise((_, reject) => {
         abortListener = () => reject(signal.reason);
         if (signal.aborted) abortListener();
@@ -391,13 +405,14 @@ export function createConversationClient(options) {
     activity: (options) => read("activity", options),
     provider: (options) => read("provider", options),
 	goal: (options) => read("goal", options),
-	goalPage: async ({cursor, signal} = {}) => {
+	goalPage: async ({cursor, accounting = false, signal} = {}) => {
 	  if (cursor !== undefined && (typeof cursor !== "string" || !goalDirectoryToken.test(cursor))) {
 	    throw new TypeError("Invalid goal directory cursor");
 	  }
-	  const operation = cursor === undefined ? "goal?view=directory" :
-	    `goal?view=directory&cursor=${encodeURIComponent(cursor)}`;
-	  return validateGoalPage(await read(operation, {signal}), cursor);
+	  const query = new URLSearchParams({view: "directory"});
+	  if (cursor !== undefined) query.set("cursor", cursor);
+	  if (accounting) query.set("accounting", "true");
+	  return validateGoalPage(await read(`goal?${query}`, {signal}), cursor, accounting);
 	},
 	goalField: async ({scope, id, field, signal} = {}) => {
 	  if (typeof scope !== "string" || !goalDirectoryToken.test(scope) || typeof id !== "string" ||
@@ -407,6 +422,21 @@ export function createConversationClient(options) {
 	  const selection = {scope, id, field};
 	  const query = `view=directory&scope=${encodeURIComponent(scope)}&id=${id}&field=${field}`;
 	  return validateGoalField(await read(`goal?${query}`, {signal}), selection);
+	},
+	mutateGoalDirectory: async (change, {signal} = {}) => {
+	  const {scope, id, action} = change;
+	  const creating = action === "create";
+	  if (typeof scope !== "string" || !goalDirectoryToken.test(scope) ||
+	      (creating ? id !== undefined : typeof id !== "string" || !goalDirectoryID.test(id))) {
+	    throw new TypeError("Invalid goal directory selection");
+	  }
+	  const result = await request("goal?view=directory", {method: "POST", body: JSON.stringify(change), signal});
+	  if (!exactObjectKeys(result, ["scope", "id"]) || typeof result.scope !== "string" ||
+	      !goalDirectoryToken.test(result.scope) || typeof result.id !== "string" ||
+	      !goalDirectoryID.test(result.id) || !creating && result.id !== id) {
+	    throw new Error("Invalid goal change result");
+	  }
+	  return result;
 	},
 	mutateGoal: (change, options = {}) => request("goal", {method: "POST", body: JSON.stringify(change), signal: options.signal}),
     workerProvider: (options) => read("worker-provider", options),

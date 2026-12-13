@@ -134,10 +134,10 @@ presenter's independently approved value, including an explicit null blocker or
 wait. The presenter may redact the text of a field. It must preserve the
 distinction between an absent value and a value with text. The handler never
 falls back to the singleton operation or exposes an unpresented field. Plain
-`GET /goal` and all goal mutations keep their existing behavior.
+`GET /goal` and `POST /goal` keep their singleton behavior.
 
 The browser client exposes the negotiated reads as
-`client.goalPage({cursor, signal})` and
+`client.goalPage({cursor, accounting, signal})` and
 `client.goalField({scope, id, field, signal})`. It validates the closed response
 shape, opaque tokens, exact selection, row bounds and decimal strings without
 converting counters through JavaScript `Number`. Applications own traversal and
@@ -145,15 +145,59 @@ selection state: restart from page one after `goal_stale`, discard superseded
 chains, and clear observations when their authority or conversation is replaced.
 The client does not poll, select a current goal or fetch fields eagerly.
 
-Directory rows retain exact 32-character lowercase hexadecimal IDs, six closed
-lifecycle statuses, positive wording revisions, nonnegative turn counts, lock
-state and nullable lineage. Pages contain at most 64 rows. Objective is literal
-UTF-8 up to 1 MiB. Blocker and wait are independently nullable and up to 64 KiB
-when present. No budget, accounting, timestamps or synthetic current goal are
-projected. Errors distinguish disabled, unsupported, unavailable, stale scope
-and a missing ID. Only a successful non-nil empty first page proves an empty
-directory. Stale observations restart at page one without falling back to the
-singleton reader.
+Directory rows retain exact 32-character lowercase hexadecimal IDs, positive
+wording revisions, nonnegative turn counts, lock state and nullable lineage.
+The lifecycle statuses include `usage_limited` and `budget_limited`. Pages
+contain at most 64 rows. Objective is literal UTF-8 up to 1 MiB. Blocker and
+wait are independently nullable and up to 64 KiB when present. Only a
+successful non-nil empty first page proves an empty directory.
+
+A page request can add `accounting=true` to include a row's optional
+`accounting` object. Omission means the accounting projection is unknown.
+In a supplied object, `tokenBudget: null` means unlimited.
+`tokensUsed: null` and `activeMs: null` mean unknown. Known counters use
+exact decimal strings. `activeMs` measures active milliseconds, with
+zero distinct from unknown. Older rows and the seven-field default page
+omit the accounting object. Deploy the negotiated client with a reader
+that supplies the extended lifecycle states.
+
+An application can independently supply
+`BackendTarget.Operations.GoalDirectoryWrite` and the current `GoalWrite`
+grant to offer `POST /goal?view=directory`. Use the usual exact-origin
+check, fresh trusted identity and conversation mutation lock. Send
+`{scope,action,id?,objective?,tokenBudget?}`. The scope comes from the
+current directory. Create omits `id`. Edit, pause, resume and clear
+require the addressed row ID. Create requires an objective. Edit
+accepts a changed objective, budget, or both. The objective uses the
+existing 4,000 Unicode-scalar bound. Omitting `tokenBudget` preserves
+the existing budget or uses the configured default on create. Explicit
+null clears the budget. A positive integer sets it. Pause, resume and
+clear accept neither objective nor budget.
+
+The writer must compare the exact scope under action admission at the
+effect, including for create, and require complete wording for edit.
+It must preserve the identity of the addressed row. A successful response
+is `{id,scope}`. A proved no-op can retain the scope. Errors distinguish
+denial, disabled, unsupported, unavailable, busy, stale scope, missing
+addressed ID and unknown mutation outcome. An outcome error carries no
+fresh page, wording or routing information. Observe any changed directory
+through its independently authorized read. An uncertain outcome never
+triggers an automatic POST.
+
+The shared browser assets export `mountGoalView` for the established Goals
+dialog and edit form. Pass an explicit `directory` with `goalPage` to
+choose the directory flow. The optional `goalField` and `canReadField`
+provide selected field display. To enable writes supply the
+`client.mutateGoalDirectory` method and a current `canWrite` check.
+Edit additionally requires `readEditObjective` and `canEditObjective`
+to obtain the complete, unchanged original wording for the selected row
+and scope. A redacted field projection cannot supply that callback.
+The host owns the page and grant lifetimes and must call `refreshAccess`
+or `invalidate` when they change. The view requests one first page
+after an admitted change or stale conflict, preserves dirty draft fields
+on conflict and requires an explicit edit against the new scope. It does
+not traverse more pages or replay a write. The ordinary singleton
+controls continue to use their existing read, edit and Stop behavior.
 
 `CodexGoalOperations(reader, writer, stopper, turns)` constructs only those
 optional groups from supplied scoped native providers. Applications keep their

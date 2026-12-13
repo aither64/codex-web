@@ -23,6 +23,10 @@ func (handler *Handler) goal(response http.ResponseWriter, request *http.Request
 		handler.rejectOperation(response, request)
 		return
 	}
+	if write && request.URL.RawQuery == "view=directory" {
+		handler.mutateGoalDirectory(response, request, target)
+		return
+	}
 	if !write && request.URL.RawQuery != "" {
 		handler.goalDirectory(response, request, target)
 		return
@@ -80,6 +84,7 @@ type goalDirectoryRequest struct {
 	id           string
 	field        backend.GoalDirectoryField
 	fieldRead    bool
+	accounting   bool
 }
 
 type goalDirectoryRow struct {
@@ -90,6 +95,21 @@ type goalDirectoryRow struct {
 	Turns      string                      `json:"turns"`
 	Parent     *string                     `json:"parent"`
 	ReplacedBy *string                     `json:"replacedBy"`
+	Accounting *goalDirectoryAccounting    `json:"accounting,omitempty"`
+}
+
+type goalDirectoryAccounting struct {
+	TokenBudget *string `json:"tokenBudget"`
+	TokensUsed  *string `json:"tokensUsed"`
+	ActiveMS    *string `json:"activeMs"`
+}
+
+func goalDirectoryCounter(n *int64) *string {
+	if n == nil {
+		return nil
+	}
+	value := strconv.FormatInt(*n, 10)
+	return &value
 }
 
 type goalDirectoryPage struct {
@@ -141,11 +161,18 @@ func (handler *Handler) goalDirectory(response http.ResponseWriter, request *htt
 		result.Next = &next
 	}
 	for i, row := range page.Goals {
-		result.Goals[i] = goalDirectoryRow{
+		projected := goalDirectoryRow{
 			ID: row.ID, Status: row.Status, Revision: strconv.FormatInt(row.Revision, 10),
 			Locked: row.Locked, Turns: strconv.FormatInt(row.Turns, 10),
 			Parent: row.Parent, ReplacedBy: row.ReplacedBy,
 		}
+		if selection.accounting && row.Accounting != nil {
+			projected.Accounting = &goalDirectoryAccounting{
+				TokenBudget: goalDirectoryCounter(row.Accounting.TokenBudget),
+				TokensUsed:  goalDirectoryCounter(row.Accounting.TokensUsed), ActiveMS: goalDirectoryCounter(row.Accounting.ActiveMS),
+			}
+		}
+		result.Goals[i] = projected
 	}
 	if request.Context().Err() != nil {
 		handler.goalDirectoryError(response, request, backend.ErrGoalUnavailable, false)
@@ -222,13 +249,20 @@ func parseGoalDirectoryRequest(request *http.Request) (goalDirectoryRequest, boo
 			return result, false
 		}
 		switch key {
-		case "view", "cursor", "scope", "id", "field":
+		case "view", "cursor", "scope", "id", "field", "accounting":
 		default:
 			return result, false
 		}
 	}
 	if len(values["view"]) != 1 || values.Get("view") != "directory" {
 		return result, false
+	}
+	if accounting := values.Get("accounting"); accounting != "" {
+		if accounting != "true" || values.Get("field") != "" || values.Get("id") != "" || values.Get("scope") != "" {
+			return result, false
+		}
+		result.accounting = true
+		delete(values, "accounting")
 	}
 	cursor, scope, id, field := values.Get("cursor"), values.Get("scope"), values.Get("id"), values.Get("field")
 	if cursor != "" {
@@ -297,6 +331,91 @@ func (handler *Handler) goalDirectoryError(response http.ResponseWriter, request
 	writeJSON(response, status, map[string]any{"code": code, "error": message})
 }
 
+func (handler *Handler) mutateGoalDirectory(response http.ResponseWriter, request *http.Request, target BackendTarget) {
+	if len(request.Header.Values("Origin")) != 1 {
+		writeError(response, http.StatusForbidden, "request origin is not allowed")
+		return
+	}
+	if target.Operations.GoalDirectoryWrite == nil {
+		handler.goalDirectoryError(response, request, backend.ErrGoalUnsupported, false)
+		return
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(response, request.Body, min(handler.maxBodyBytes, maxGoalBodyBytes)))
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		writeError(response, http.StatusRequestEntityTooLarge, "goal request body is too large")
+		return
+	}
+	mutation, valid := decodeGoalDirectoryMutation(body)
+	if err != nil || !valid {
+		writeError(response, http.StatusBadRequest, "invalid goal change")
+		return
+	}
+	if request.Context().Err() != nil {
+		handler.goalDirectoryError(response, request, backend.ErrGoalUnavailable, false)
+		return
+	}
+	result, err := target.Operations.GoalDirectoryWrite.MutateGoalDirectory(request.Context(), target.Identity, mutation)
+	if request.Context().Err() != nil {
+		err = backend.ErrGoalOutcomeUnknown
+	}
+	if err != nil {
+		switch {
+		case errors.Is(err, backend.ErrGoalEditBusy):
+			handler.goalError(response, request, backend.ErrGoalEditBusy)
+		case errors.Is(err, backend.ErrGoalOutcomeUnknown):
+			handler.goalError(response, request, backend.ErrGoalOutcomeUnknown)
+		case errors.Is(err, backend.ErrGoalConflict):
+			handler.goalDirectoryError(response, request, backend.ErrGoalStale, false)
+		default:
+			handler.goalDirectoryError(response, request, err, mutation.ID != "")
+		}
+		return
+	}
+	if !validGoalDirectoryToken(string(result.Scope)) || !validGoalDirectoryID(result.ID) ||
+		mutation.ID != "" && result.ID != mutation.ID {
+		handler.goalError(response, request, backend.ErrGoalOutcomeUnknown)
+		return
+	}
+	writeJSON(response, http.StatusOK, map[string]string{"id": result.ID, "scope": string(result.Scope)})
+}
+
+func decodeGoalDirectoryMutation(body []byte) (backend.GoalDirectoryMutation, bool) {
+	var mutation backend.GoalDirectoryMutation
+	fields := decodeGoalFields(body)
+	for key, value := range fields {
+		switch key {
+		case "scope":
+			if json.Unmarshal(value, &mutation.Scope) != nil {
+				return mutation, false
+			}
+		case "id":
+			if json.Unmarshal(value, &mutation.ID) != nil || !validGoalDirectoryID(mutation.ID) {
+				return mutation, false
+			}
+		case "action":
+			if json.Unmarshal(value, &mutation.Action) != nil {
+				return mutation, false
+			}
+		case "objective":
+			if json.Unmarshal(value, &mutation.Objective) != nil || mutation.Objective == nil ||
+				strings.ContainsRune(*mutation.Objective, 0) {
+				return mutation, false
+			}
+		case "tokenBudget":
+			if json.Unmarshal(value, &mutation.TokenBudget) != nil {
+				return mutation, false
+			}
+		default:
+			return mutation, false
+		}
+	}
+	if !validGoalDirectoryToken(string(mutation.Scope)) || (mutation.Action == backend.GoalCreate) != (mutation.ID == "") {
+		return mutation, false
+	}
+	return mutation, validGoalChange(mutation.Action, mutation.Objective, mutation.TokenBudget)
+}
+
 func validGoalSnapshot(snapshot backend.GoalSnapshot, target BackendTarget) bool {
 	return snapshot.ThreadID == target.Identity.ConversationID && (snapshot.Goal == nil || snapshot.Goal.Valid(snapshot.ThreadID))
 }
@@ -345,23 +464,28 @@ func uniqueGoalJSON(decoder *json.Decoder) (any, error) {
 		return token, nil
 	}
 }
-func decodeGoalMutation(body []byte) (backend.GoalMutation, bool) {
-	var mutation backend.GoalMutation
+func decodeGoalFields(body []byte) map[string]json.RawMessage {
 	if !utf8.Valid(body) {
-		return mutation, false
+		return nil
 	}
 	unique := json.NewDecoder(bytes.NewReader(body))
 	first, err := uniqueGoalJSON(unique)
 	if err != nil || first != json.Delim('{') {
-		return mutation, false
+		return nil
 	}
 	if _, err = unique.Token(); err != io.EOF {
-		return mutation, false
+		return nil
 	}
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(body, &fields) != nil {
-		return mutation, false
+		return nil
 	}
+	return fields
+}
+
+func decodeGoalMutation(body []byte) (backend.GoalMutation, bool) {
+	var mutation backend.GoalMutation
+	fields := decodeGoalFields(body)
 	for key, value := range fields {
 		switch key {
 		case "action":
@@ -417,23 +541,27 @@ func decodeGoalMutation(body []byte) (backend.GoalMutation, bool) {
 			return mutation, false
 		}
 	}
-	if mutation.TokenBudget.Present && mutation.TokenBudget.Value != nil && *mutation.TokenBudget.Value <= 0 {
-		return mutation, false
+	return mutation, validGoalChange(mutation.Action, mutation.Objective, mutation.TokenBudget)
+}
+
+func validGoalChange(action backend.GoalAction, objective *string, budget backend.GoalBudgetUpdate) bool {
+	if budget.Present && budget.Value != nil && *budget.Value <= 0 {
+		return false
 	}
-	switch mutation.Action {
+	switch action {
 	case backend.GoalCreate, backend.GoalEdit:
-		if mutation.Objective != nil {
-			objective := strings.TrimSpace(*mutation.Objective)
-			if objective == "" || utf8.RuneCountInString(objective) > 4000 {
-				return mutation, false
+		if objective != nil {
+			trimmed := strings.TrimSpace(*objective)
+			if trimmed == "" || utf8.RuneCountInString(trimmed) > 4000 {
+				return false
 			}
-			mutation.Objective = &objective
+			*objective = trimmed
 		}
-		return mutation, mutation.Objective != nil || (mutation.Action == backend.GoalEdit && mutation.TokenBudget.Present)
+		return objective != nil || (action == backend.GoalEdit && budget.Present)
 	case backend.GoalPause, backend.GoalResume, backend.GoalClear:
-		return mutation, mutation.Objective == nil && !mutation.TokenBudget.Present
+		return objective == nil && !budget.Present
 	default:
-		return mutation, false
+		return false
 	}
 }
 func (handler *Handler) goalError(response http.ResponseWriter, request *http.Request, err error) {
