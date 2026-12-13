@@ -698,6 +698,52 @@ func TestNeutralPassiveSendLookupRejectsNonTextRetryBeforeEffects(t *testing.T) 
 	}
 }
 
+func TestNeutralPassiveSendAttachmentLookupOwnsOnlyExactRetry(t *testing.T) {
+	h, b, target, _ := neutralFixture(t)
+	plain := &lookupRecorder{}
+	lock := &lookupMutationLock{}
+	target.MutationLock = lock
+	target.Capabilities.Send = false
+	target.Capabilities.InputDelivery = true
+	attachments := &lookupAttachments{}
+	target.Attachments = attachments
+	grantLookup(t, target, plain, lock)
+	first, second := "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+	calls := 0
+	target.LookupSendAttachments = func(ctx context.Context, id backend.Identity, request backend.SendRequest, ids []string) (backend.SendResult, error) {
+		calls++
+		if _, ok := ctx.Deadline(); !ok || !lock.held || id != target.Identity ||
+			request != (backend.SendRequest{ClientUserMessageID: attempt, Retry: true}) || len(ids) != 2 || ids[0] != first || ids[1] != second {
+			t.Fatalf("recovery lost original inputs or custody: %+v %+v %v", id, request, ids)
+		}
+		if calls == 1 {
+			return backend.SendResult{Outcome: backend.Unknown}, io.EOF
+		}
+		return backend.SendResult{Outcome: backend.Accepted,
+			Receipt: backend.SendReceipt{ClientUserMessageID: attempt}}, nil
+	}
+	body := `{"message":" ","clientUserMessageId":"` + attempt + `","retry":true,"attachmentIds":["` + first + `","` + second + `"]}`
+	for _, test := range []struct {
+		body string
+		want int
+	}{
+		{strings.Replace(body, second, first, 1), 400},
+		{strings.Replace(body, second, "invalid", 1), 400},
+		{strings.Replace(body, `"retry":true`, `"retry":false`, 1), 403},
+		{strings.TrimSuffix(body, "}") + `,"delivery":"steer"}`, 403},
+		{body, 409},
+		{body, 202},
+	} {
+		if w := callNeutral(h, http.MethodPost, "message", test.body); w.Code != test.want ||
+			len(plain.requests) != 0 || len(b.sends) != 0 || attachments.prepares != 0 || lock.held {
+			t.Fatalf("unexpected recovery response: %d want %d, prepares %d, body %s", w.Code, test.want, attachments.prepares, w.Body)
+		}
+	}
+	if calls != 2 {
+		t.Fatalf("file recovery made %d calls", calls)
+	}
+}
+
 func TestNeutralPageAndOriginCannotBroadenAuthority(t *testing.T) {
 	h, b, _, releases := neutralFixture(t)
 	b.wrongPage = true

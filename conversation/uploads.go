@@ -271,16 +271,23 @@ func uploadError(w http.ResponseWriter, err error) {
 	writeError(w, http.StatusInternalServerError, "file operation failed; retry shortly")
 }
 
-func (handler *Handler) prepareAttachments(ctx context.Context, target BackendTarget, kind, id, message string, ids []string) (string, error) {
+func validateAttachmentIDs(ids []string) error {
 	if len(ids) > 100 {
-		return "", &UploadError{http.StatusBadRequest, "too many attachments"}
+		return &UploadError{http.StatusBadRequest, "too many attachments"}
 	}
 	seen := make(map[string]bool, len(ids))
 	for _, id := range ids {
 		if !browserAttemptPattern.MatchString(id) || seen[id] {
-			return "", &UploadError{http.StatusBadRequest, "attachment IDs are invalid or repeated"}
+			return &UploadError{http.StatusBadRequest, "attachment IDs are invalid or repeated"}
 		}
 		seen[id] = true
+	}
+	return nil
+}
+
+func (handler *Handler) prepareAttachments(ctx context.Context, target BackendTarget, kind, id, message string, ids []string) (string, error) {
+	if err := validateAttachmentIDs(ids); err != nil {
+		return "", err
 	}
 	if target.Attachments == nil {
 		if len(ids) != 0 {
