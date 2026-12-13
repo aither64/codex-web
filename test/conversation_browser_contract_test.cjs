@@ -334,6 +334,15 @@ class MemoryStorage {
       error.status === 409 && error.code === "message_pending" && error.pending === true &&
       error.clientUserMessageId === "exact-id" && error.delivery === delivery && !error.notSent);
   }
+  const queueChange = {action: "edit", queuedSubmissionId: "original-token",
+    clientUserMessageId: "1a0e3d66-f923-4c79-bde5-c25c1edfd02b", retry: true, message: "revised"};
+  const queueSignal = new AbortController().signal;
+  await client.mutateQueue(queueChange, {signal: queueSignal});
+  assert.equal(requests.at(-1).path, "/shared/conversations/opaque/queue/mutate");
+  assert.equal(requests.at(-1).options.method, "POST");
+  assert.equal(requests.at(-1).options.signal.aborted, false);
+  assert.deepEqual(JSON.parse(requests.at(-1).options.body), queueChange);
+
   const compatibilityClient = createConversationClient({
     id: "opaque", basePath: "/shared", conversationPath: "/api/sessions/opaque",
     fetch: fetchRequest,

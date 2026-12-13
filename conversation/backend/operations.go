@@ -34,6 +34,9 @@ type QueueWriter interface {
 	Delete(context.Context, Identity, string) error
 	Start(context.Context, Identity, string) error
 }
+type QueueMutator interface {
+	MutateQueue(context.Context, Identity, QueueMutationRequest) (SendResult, error)
+}
 type QueueDeletionCompleter interface {
 	DeleteWithCompletion(context.Context, Identity, string, func() error) error
 	ReconcileDeletions(context.Context, Identity, func(string) error) error
@@ -98,6 +101,7 @@ type Operations struct {
 	Acknowledge     SendAcknowledger
 	QueueRead       QueueReader
 	QueueWrite      QueueWriter
+	QueueMutate     QueueMutator
 	QueueCompletion QueueDeletionCompleter
 	Interrupt       Interrupter
 	Settings        SettingsClient
@@ -119,6 +123,19 @@ type SendRequest struct {
 	Retry    bool
 }
 type QueueRequest struct{ Message, ClientUserMessageID string }
+type QueueMutationAction string
+
+const (
+	QueueEdit     QueueMutationAction = "edit"
+	QueueWithdraw QueueMutationAction = "withdraw"
+)
+
+type QueueMutationRequest struct {
+	Action                                           QueueMutationAction
+	QueuedSubmissionID, ClientUserMessageID, Message string
+	Retry                                            bool
+}
+
 type SendOutcome string
 
 const (
