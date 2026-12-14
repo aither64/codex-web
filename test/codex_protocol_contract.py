@@ -799,8 +799,14 @@ for name, fields in {
 }.items():
     for field in fields:
         require_root_property("v2/" + name, field, "paged transcript protocol")
+# 0.177.3 flattens Turn into a list entry with optional metadata.
+turn_list = json.loads((SCHEMA_DIR / "v2/ThreadTurnsListResponse.json").read_text())
+turn_ref = turn_list["properties"]["data"]["items"]["$ref"]
+if turn_ref not in ("#/definitions/Turn", "#/definitions/ThreadTurnsListTurn"):
+    raise SystemExit(f"unexpected thread/turns/list entry: {turn_ref}")
+turn_definition = turn_ref.rsplit("/", 1)[1]
 for name, definition, fields in (
-    ("ThreadTurnsListResponse.json", "Turn", ["id", "status", "error", "startedAt", "completedAt"]),
+    ("ThreadTurnsListResponse.json", turn_definition, ["id", "status", "error", "startedAt", "completedAt"]),
     ("ThreadItemsListResponse.json", "ThreadItemEntry", ["turnId", "item"]),
 ):
     for field in fields:
@@ -994,7 +1000,7 @@ validate("ServerNotification.json", {"method": "thread/status/changed", "params"
 }}, "activity status coverage")
 validate("ClientRequest.json", request("thread/resume", {"threadId": "thread-1", "excludeTurns": True}), "observer resume without overrides")
 for definition, fields in {
-    "Turn": ["startedAt", "completedAt", "durationMs", "itemsView"],
+    turn_definition: ["startedAt", "completedAt", "durationMs", "itemsView"],
     "ThreadTurnsListResponse": [],
 }.items():
     for field in fields:

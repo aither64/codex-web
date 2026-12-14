@@ -11,8 +11,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", required=True, type=Path, help="selected codex-rs source")
     parser.add_argument("--version", required=True,
-                        choices=("0.163.0", "0.164.0", "0.165.0", "0.172.0", "0.174.0", "0.175.0"),
-                        help="strict 0.163.0 or prompted 0.164.0/0.165.0/0.172.0/0.174.0/0.175.0 catalogs")
+                        choices=("0.163.0", "0.164.0", "0.165.0", "0.172.0", "0.174.0", "0.175.0", "0.177.3"),
+                        help="strict 0.163.0 or prompted 0.164.0/0.165.0/0.172.0/0.174.0/0.175.0/0.177.3 catalogs")
     args = parser.parse_args()
     original = (args.source / "models-manager/models.json").read_bytes()
     catalog = json.loads(original)
@@ -29,14 +29,20 @@ def main():
     root = Path(__file__).resolve().parents[3]
     full_path = root / "codex/testdata/ephemeral-models.json"
     luna_path = root / "codex/ephemeral_luna_models.json"
-    if args.version in ("0.172.0", "0.174.0", "0.175.0"):
-        if (len(original) != 667893
-                or original_hash != "d50b6749506d97e5f334dbabcb666eb1689f423cf3e88cfabdcf3c536b873068"
-                or len(derived) != 62432
-                or derived_hash != "8e13505e9735049a6fd25579d30525bb8c3a1d016b00d9a0cdf98d804fa579b8"):
+    if args.version in ("0.172.0", "0.174.0", "0.175.0", "0.177.3"):
+        if args.version == "0.177.3":
+            size = 738512
+            full_hash = "46a084eb29fd60c0c70794695f30cf0a427f02622e5c5888001bd010de64d8cb"
+            luna_hash = "6ee3502083c2d11d597e370823db0ea850a77c56b621d9ea07fff7e87214814a"
+            luna_path = root / "codex/ephemeral_luna_models_0177.json"
+        else:
+            size = 667893
+            full_hash = "d50b6749506d97e5f334dbabcb666eb1689f423cf3e88cfabdcf3c536b873068"
+            luna_hash = "8e13505e9735049a6fd25579d30525bb8c3a1d016b00d9a0cdf98d804fa579b8"
+            luna_path = root / "codex/ephemeral_luna_models_0172.json"
+        if (len(original), original_hash, len(derived), derived_hash) != (size, full_hash, 62432, luna_hash):
             raise SystemExit(f"{args.version} catalogs differ from reviewed source; inspect compatibility first")
-        luna_path = root / "codex/ephemeral_luna_models_0172.json"
-        if args.version == "0.172.0":
+        if args.version in ("0.172.0", "0.177.3"):
             luna_path.write_bytes(derived)
         elif luna_path.read_bytes() != derived:
             raise SystemExit(f"{args.version} Luna differs from the retained exact 0.172 resource")
@@ -66,26 +72,27 @@ def main():
             f"{len(original)} bytes; SHA-256\n{original_hash}\n"
             "Used for hermetic public helper preflight, with no metadata reductions.\n"
         )
-    elif args.version in ("0.172.0", "0.174.0", "0.175.0"):
+    elif args.version in ("0.172.0", "0.174.0", "0.175.0", "0.177.3"):
         provenance = root / f"codex/testdata/prompted-ephemeral-models-{args.version[:5]}.provenance"
         tag = f"rust-v{args.version}"
         commit = {
             "0.172.0": "3d86e43b075adeba2193ec5c22ac92f55afd82e6",
             "0.174.0": "2d42293d1d32079068f1e4ed8aa70fdbf146ec01",
             "0.175.0": "e238de1bcd1053af0d24da373a37391f5dd4df63",
+            "0.177.3": "58a34cdec07973026e933ce8ee6d436df11d22b9",
         }[args.version]
         provenance.write_text(
             f"Upstream Codex {tag}, commit\n"
             f"{commit}.\n"
             "Source: codex-rs/models-manager/models.json (full catalog not copied).\n"
             f"{len(original)} bytes; SHA-256 {original_hash}\n"
-            "Derived resource: codex/ephemeral_luna_models_0172.json.\n"
+            f"Derived resource: codex/{luna_path.name}.\n"
             f"{len(derived)} bytes; SHA-256 {derived_hash}\n"
             "Select only gpt-6-luna and change only tool_mode=direct,\n"
             "experimental_supported_tools=[] and use_responses_lite=false.\n"
             "All other selected-source Luna metadata and formatting are retained.\n"
             + ("The bytes are identical to the reviewed 0.172 source and reuse its resource.\n"
-               if args.version != "0.172.0" else "") +
+               if args.version in ("0.174.0", "0.175.0") else "") +
             "Old strict and prompted resources/provenance remain unchanged.\n"
             "This records source compatibility, not native acceptance, model\n"
             "availability or tool-effect isolation. The consuming runtime must\n"

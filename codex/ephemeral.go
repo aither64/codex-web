@@ -54,6 +54,7 @@ const EphemeralInstructionFileContent = "Preserve the current utility task and i
 const (
 	ephemeralLunaCatalogHash     = "049042aaadcf2f19722fa1e893f926d2bdbd4d0ff092d80704ff4256e2a45fb1"
 	ephemeralLuna0172CatalogHash = "8e13505e9735049a6fd25579d30525bb8c3a1d016b00d9a0cdf98d804fa579b8"
+	ephemeralLuna0177CatalogHash = "6ee3502083c2d11d597e370823db0ea850a77c56b621d9ea07fff7e87214814a"
 	ephemeralCatalogHash         = "943ca7fe1d19ed019054158303f0dbbd80b3bef43b3aa425a71aa7cb3fb52c2b"
 	ephemeralCatalogLimit        = 1024 * 1024
 	ephemeralFrameLimit          = 256 * 1024
@@ -503,7 +504,8 @@ func validEphemeralCatalogForContract(path, model string, contract ephemeralCont
 		return contract == ephemeralStrict && hash == ephemeralCatalogHash
 	case "gpt-6-luna":
 		return (contract == ephemeralStrict || contract == ephemeralPrompted) &&
-			(hash == ephemeralLunaCatalogHash || (contract == ephemeralPrompted && hash == ephemeralLuna0172CatalogHash))
+			(hash == ephemeralLunaCatalogHash || (contract == ephemeralPrompted &&
+				(hash == ephemeralLuna0172CatalogHash || hash == ephemeralLuna0177CatalogHash)))
 	default:
 		return false
 	}

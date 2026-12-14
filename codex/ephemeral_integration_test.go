@@ -558,6 +558,11 @@ func TestPromptedEphemeral0175ProtocolIntegration(t *testing.T) {
 	runEphemeralProtocolIntegration(t, "0.175.0")
 }
 
+func TestPromptedEphemeral0177ProtocolIntegration(t *testing.T) {
+	runEphemeralProtocolIntegration(t, "0.177.3")
+}
+
+const integrationPrompted0177NativeHash = "a7a026cc54e2270db709f2e2f4420eb62c3e2fc3000c077b3044127e49abcfd8"
 const integrationPrompted0175NativeHash = "27c5550bc39d2f4a424cc5ab9220392c2e54bca4f0ebe56dc06b9fe802e87b59"
 const integrationPrompted0172NativeHash = "f73aeb0f2b64a1b8ad9b45705722ad9fd34fc1a59ea3ed08460a010766fc7dcd"
 const integrationPrompted0174NativeHash = "76b6b93cf41c2733651133b109914e6cccb80a5e782564ee26e7c39e7590a186"
@@ -588,6 +593,9 @@ func runEphemeralProtocolIntegration(t *testing.T, nativeVersion string) {
 	if nativeVersion == "0.175.0" && expected != integrationPrompted0175NativeHash {
 		t.Fatal("0.175 candidate differs from the reviewed selected package")
 	}
+	if nativeVersion == "0.177.3" && expected != integrationPrompted0177NativeHash {
+		t.Fatal("0.177.3 candidate differs from the reviewed selected package")
+	}
 	version := "codex-cli 0.163.0"
 	selector := "TestEphemeralProtocolIntegration"
 	if prompted {
@@ -603,6 +611,9 @@ func runEphemeralProtocolIntegration(t *testing.T, nativeVersion string) {
 		}
 		if nativeVersion == "0.175.0" {
 			selector = "TestPromptedEphemeral0175ProtocolIntegration"
+		}
+		if nativeVersion == "0.177.3" {
+			selector = "TestPromptedEphemeral0177ProtocolIntegration"
 		}
 		if integrationUtilityModel() != "gpt-6-luna" {
 			t.Fatal("prompted native naming requires CODEX_EPHEMERAL_TEST_MODEL=gpt-6-luna")
@@ -659,6 +670,9 @@ func runEphemeralProtocolIntegration(t *testing.T, nativeVersion string) {
 	if nativeVersion == "0.172.0" || nativeVersion == "0.174.0" || nativeVersion == "0.175.0" {
 		expectedSourceHash = "d50b6749506d97e5f334dbabcb666eb1689f423cf3e88cfabdcf3c536b873068"
 	}
+	if nativeVersion == "0.177.3" {
+		expectedSourceHash = "46a084eb29fd60c0c70794695f30cf0a427f02622e5c5888001bd010de64d8cb"
+	}
 	if !unchanged || sourceHash != expectedSourceHash {
 		t.Fatal("candidate must retain original gpt-5.5 Direct/non-Lite metadata")
 	}
@@ -678,7 +692,7 @@ func runEphemeralProtocolIntegration(t *testing.T, nativeVersion string) {
 	harness := newEphemeralIntegrationHarness(t, binary, nft, owner, nativeVersion)
 	harness.prompted = prompted
 	defer harness.close()
-	harness.control(t)
+	harness.control(t, nativeVersion)
 	harness.catalogControls(t)
 	for _, name := range []string{"baseline", "native-retry", "native-terminal", "static-refresh", "server-question-control", "early-events", "lost-turn", "cancel-start", "disconnect", "ambiguous", "stale", "malformed", "missing-final", "timeout-config", "timeout-model", "timeout", "question-at-cancel"} {
 		t.Run(name, func(t *testing.T) { harness.run(t, name, "", "") })
@@ -1823,12 +1837,12 @@ type ephemeralIntegrationHarness struct {
 	nativeTurnStarts                                              int
 }
 
-func integrationValid0172Catalog(path, model string) bool {
+func integrationValidPromptedCatalog(path, model, expectedHash string) bool {
 	if !validEphemeralCatalogForContract(path, model, ephemeralPrompted) {
 		return false
 	}
 	data, err := os.ReadFile(path)
-	return err == nil && len(data) == 62432 && fmt.Sprintf("%x", sha256.Sum256(data)) == ephemeralLuna0172CatalogHash
+	return err == nil && len(data) == 62432 && fmt.Sprintf("%x", sha256.Sum256(data)) == expectedHash
 }
 
 func TestPromptedEphemeral0172IntegrationCatalog(t *testing.T) {
@@ -1855,10 +1869,21 @@ func TestPromptedEphemeral0172IntegrationCatalog(t *testing.T) {
 			if err := os.WriteFile(path, test.data, 0444); err != nil {
 				t.Fatal(err)
 			}
-			if got := integrationValid0172Catalog(path, test.model); got != test.want {
+			if got := integrationValidPromptedCatalog(path, test.model, ephemeralLuna0172CatalogHash); got != test.want {
 				t.Fatalf("selected catalog accepted=%v, want %v", got, test.want)
 			}
 		})
+	}
+}
+
+func TestPromptedEphemeral0177IntegrationCatalog(t *testing.T) {
+	for _, name := range []string{"ephemeral_luna_models_0172.json", "ephemeral_luna_models_0177.json"} {
+		opts, _ := promptedEphemeralFixtureWithCatalog(t, name)
+		selected := name == "ephemeral_luna_models_0177.json"
+		if integrationValidPromptedCatalog(opts.ModelCatalogFile, opts.Model, ephemeralLuna0177CatalogHash) != selected ||
+			integrationValidPromptedCatalog(opts.ModelCatalogFile, opts.Model, ephemeralLuna0172CatalogHash) == selected {
+			t.Fatalf("wrong native catalog selection for %s", name)
+		}
 	}
 }
 
@@ -1927,7 +1952,9 @@ func newEphemeralIntegrationHarness(t *testing.T, binary, nft string, owner ephe
 	h.catalog, err = filepath.EvalSymlinks(catalogPath)
 	validCatalog := validEphemeralCatalog(h.catalog, integrationUtilityModel())
 	if nativeVersion == "0.172.0" || nativeVersion == "0.174.0" || nativeVersion == "0.175.0" {
-		validCatalog = integrationValid0172Catalog(h.catalog, integrationUtilityModel())
+		validCatalog = integrationValidPromptedCatalog(h.catalog, integrationUtilityModel(), ephemeralLuna0172CatalogHash)
+	} else if nativeVersion == "0.177.3" {
+		validCatalog = integrationValidPromptedCatalog(h.catalog, integrationUtilityModel(), ephemeralLuna0177CatalogHash)
 	}
 	if err != nil || !validCatalog {
 		t.Fatal("immutable utility profile catalog unavailable")
@@ -2817,7 +2844,7 @@ func (h *ephemeralIntegrationHarness) retainedControl(t *testing.T) {
 	}
 }
 
-func (h *ephemeralIntegrationHarness) control(t *testing.T) {
+func (h *ephemeralIntegrationHarness) control(t *testing.T, nativeVersion string) {
 	h.trustControlHooks(t)
 	h.mu.Lock()
 	h.controlMode = true
@@ -2830,6 +2857,11 @@ func (h *ephemeralIntegrationHarness) control(t *testing.T) {
 	defer cancel()
 	cwd := filepath.Join(h.project, "work/session")
 	config := map[string]any{"shell_environment_policy": map[string]any{"set": map[string]string{}}}
+	if nativeVersion == "0.177.3" {
+		// Make the synthetic descriptions and async question eligible in the
+		// positive control. The naming requests use the native defaults.
+		config["features"] = map[string]any{"omit_skill_descriptions": false, "defer_async_user_messaging": false}
+	}
 	params := map[string]any{"cwd": cwd, "config": config}
 	if err := h.ordinary.addRuntimeWorkspaceRoots(params); err != nil {
 		t.Fatalf("control thread prerequisite unavailable: %v", err)

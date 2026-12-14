@@ -978,7 +978,8 @@ func TestEphemeralLunaUsesToolFreeCatalog(t *testing.T) {
 		}
 	}
 	newOpts, _ := promptedEphemeralFixtureWithCatalog(t, "ephemeral_luna_models_0172.json")
-	for _, pair := range []struct{ model, catalog string }{{"gpt-6-luna", originalPath}, {"gpt-5.5", path}, {"gpt-6-luna", newOpts.ModelCatalogFile}, {"gpt-5.5", newOpts.ModelCatalogFile}} {
+	latest, _ := promptedEphemeralFixtureWithCatalog(t, "ephemeral_luna_models_0177.json")
+	for _, pair := range []struct{ model, catalog string }{{"gpt-6-luna", latest.ModelCatalogFile}, {"gpt-5.5", latest.ModelCatalogFile}, {"gpt-6-luna", originalPath}, {"gpt-5.5", path}, {"gpt-6-luna", newOpts.ModelCatalogFile}, {"gpt-5.5", newOpts.ModelCatalogFile}} {
 		opts.Model, opts.ModelCatalogFile = pair.model, pair.catalog
 		client := New("/must-not-connect")
 		defer client.Close()

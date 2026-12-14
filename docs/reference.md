@@ -389,9 +389,10 @@ including `danger-full-access`, and is validated against supported pinned shapes
 This projection excludes prompts, developer instructions, provider and MCP data;
 it is not an HTTP endpoint or a complete source of authorization.
 
-Codex 0.174.0 and 0.175.0 omit the collaboration mode for ordinary default-mode turns.
+Codex 0.174.0, 0.175.0 and 0.177.3 omit the collaboration mode for ordinary
+default-mode turns.
 The reader recognizes that omission only when the matching session metadata
-identifies this version. Explicit default and plan modes remain supported;
+identifies one of these versions. Explicit default and plan modes remain supported;
 missing modes from older or unknown versions and malformed explicit modes refuse.
 
 The reader shares the rollout-file boundary and record scanner used for display
@@ -1538,8 +1539,8 @@ mixed-version or downgrade safety. Recovery remains forward-only.
 `Client.RunEphemeralTurn(ctx, EphemeralTurnOptions)` provides the strict
 utility contract for Codex 0.163.0. `Client.RunPromptedEphemeralTurn(ctx,
 EphemeralTurnOptions)` provides a separate naming contract for raw Codex 0.164.0
-and 0.165.0. The prompted helper also accepts a separate Luna catalog derived
-from Codex 0.172.0. Using that release requires its exact experimental-schema
+and 0.165.0. The prompted helper also accepts the 0.172 and 0.177 Luna catalogs
+described below. Each native release requires its own experimental schema
 and native checks.
 Both return `EphemeralTurnResult{Text: ...}` for one completed final answer and
 share the bounded private runner, sink, fixed restrictions and cleanup/retry
@@ -1564,7 +1565,7 @@ Callers with their own provider selection must resolve and pass it on each call.
 
 The strict 0.163.0 profiles use `Effort: "low"`, with either
 `Model: "gpt-6-luna"` or `Model: "gpt-5.5"`. Prompted naming accepts the retained
-0.164.0/0.165.0 catalog or the exact 0.172.0 resource. It supports only
+0.164.0/0.165.0 catalog or the exact 0.172.0 or 0.177.3 resource. It supports only
 `Model: "gpt-6-luna"` with `Effort: "low"` or `Effort: "high"`. Each requires its
 matching immutable catalog below. Other pairs fail with
 `ErrEphemeralSettings` before connecting. The server's `model/list` must also
@@ -1621,6 +1622,14 @@ including its updated priority and model messages. The refresh helper verifies
 both exact catalogs before writing the new resource and provenance. It leaves
 strict and retained prompted catalogs and provenance unchanged. Only the prompted
 helper admits this new resource; strict model/catalog pairs remain unchanged.
+
+Codex 0.177.3 adds GPT-6.3 Astra and changes Luna's priority. The full catalog
+from upstream commit `58a34cdec07973026e933ce8ee6d436df11d22b9` is 738,512 bytes,
+SHA-256 `46a084eb29fd60c0c70794695f30cf0a427f02622e5c5888001bd010de64d8cb`.
+The same three transformations produce `codex/ephemeral_luna_models_0177.json`,
+62,432 bytes, SHA-256
+`6ee3502083c2d11d597e370823db0ea850a77c56b621d9ea07fff7e87214814a`.
+Only the prompted helper accepts this additional catalog.
 
 Hash validation proves catalog content, not the native release, tool behavior or
 model availability. The consuming runtime must select and verify its exact
@@ -1915,6 +1924,11 @@ For the packaged 0.175 executable, run
 the matching 0.175 source and experimental schemas. The fixture checks version
 `codex-cli 0.175.0` and SHA-256
 `27c5550bc39d2f4a424cc5ab9220392c2e54bca4f0ebe56dc06b9fe802e87b59`.
+
+For Codex 0.177.3, select `TestPromptedEphemeral0177ProtocolIntegration` with
+the 0.177.3 source, experimental schemas and `ephemeral_luna_models_0177.json`.
+It requires `codex-cli 0.177.3` and executable SHA-256
+`a7a026cc54e2270db709f2e2f4420eb62c3e2fc3000c077b3044127e49abcfd8`.
 
 This fixture checks fixed-request defenses, actual tool-schema observation,
 owned final output, native retry progress, terminal retry proof, question

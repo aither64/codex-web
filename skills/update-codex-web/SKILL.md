@@ -14,9 +14,9 @@ repository's flake merely to select a release.
 The strict `RunEphemeralTurn` contract supports Codex 0.163.0 with both existing
 model profiles. `RunPromptedEphemeralTurn` supports naming with raw Codex 0.164.0
 or 0.165.0 and Luna with low or high effort. It also accepts the separate exact
-0.172.0 Luna catalog, whose bytes are retained for 0.174.0. Before live use, run
-the experimental-schema and matching native checks against the selected 0.172.0
-or 0.174.0 executable. The strict profiles remain
+0.172.0 Luna catalog, whose bytes are retained for 0.174.0 and 0.175.0,
+and the distinct 0.177.3 resource. Before live use, run
+the experimental-schema and matching native checks against the exact selected executable. The strict profiles remain
 low-only. The prompted contract retains the bounded runner and fixed defenses.
 Its prompt
 guides the model without establishing tool-effect isolation. Preserve both API
@@ -90,6 +90,13 @@ match 0.172 exactly. The helper verifies both hashes, reuses
 For `--version 0.175.0`, the catalog bytes also match 0.172. Use source
 commit `e238de1bcd1053af0d24da373a37391f5dd4df63` and the separate
 `TestPromptedEphemeral0175ProtocolIntegration` selector.
+
+For `--version 0.177.3`, use upstream commit
+`58a34cdec07973026e933ce8ee6d436df11d22b9`. The catalog adds GPT-6.3 Astra
+and changes Luna's priority. The helper verifies the full and derived hashes
+in [the reference](../../docs/reference.md#ephemeral-utility-turns) and writes
+`codex/ephemeral_luna_models_0177.json` and separate provenance. Use
+`TestPromptedEphemeral0177ProtocolIntegration` with this exact resource.
 
 For `--version 0.163.0`, the helper regenerates the strict catalogs and their
 original provenance. For `--version 0.164.0`, it verifies that both generated

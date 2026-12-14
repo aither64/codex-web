@@ -42,7 +42,7 @@ func promptedEphemeralFixtureWithCatalog(t *testing.T, catalogFile string) (Ephe
 }
 
 func TestPromptedEphemeralPrivatePolicyAndProvider(t *testing.T) {
-	for _, catalog := range []string{"ephemeral_luna_models.json", "ephemeral_luna_models_0172.json"} {
+	for _, catalog := range []string{"ephemeral_luna_models.json", "ephemeral_luna_models_0172.json", "ephemeral_luna_models_0177.json"} {
 		t.Run(catalog, func(t *testing.T) {
 			for _, profile := range []struct {
 				effort   string
@@ -109,7 +109,7 @@ func TestPromptedEphemeralPrivatePolicyAndProvider(t *testing.T) {
 }
 
 func TestPromptedEphemeralPreconnectionBoundary(t *testing.T) {
-	for _, catalog := range []string{"ephemeral_luna_models.json", "ephemeral_luna_models_0172.json"} {
+	for _, catalog := range []string{"ephemeral_luna_models.json", "ephemeral_luna_models_0172.json", "ephemeral_luna_models_0177.json"} {
 		t.Run(catalog, func(t *testing.T) {
 			for _, mode := range []string{"other model", "medium", "xhigh", "max", "empty effort", "catalog mismatch", "wrong catalog bytes", "missing catalog", "writable catalog", "missing deadline", "cancelled", "observer"} {
 				t.Run(mode, func(t *testing.T) {
@@ -169,7 +169,7 @@ func TestPromptedEphemeralPreconnectionBoundary(t *testing.T) {
 }
 
 func TestPromptedEphemeralHighRequiresAdvertisedEffort(t *testing.T) {
-	for _, catalog := range []string{"ephemeral_luna_models.json", "ephemeral_luna_models_0172.json"} {
+	for _, catalog := range []string{"ephemeral_luna_models.json", "ephemeral_luna_models_0172.json", "ephemeral_luna_models_0177.json"} {
 		t.Run(catalog, func(t *testing.T) {
 			opts, fake := promptedEphemeralFixtureWithCatalog(t, catalog)
 			opts.Effort = "high"
@@ -200,7 +200,7 @@ func TestPromptedEphemeralHighRequiresAdvertisedEffort(t *testing.T) {
 }
 
 func TestPromptedEphemeralSharedRetryAndQuestionProof(t *testing.T) {
-	for _, catalog := range []string{"ephemeral_luna_models.json", "ephemeral_luna_models_0172.json"} {
+	for _, catalog := range []string{"ephemeral_luna_models.json", "ephemeral_luna_models_0172.json", "ephemeral_luna_models_0177.json"} {
 		t.Run(catalog, func(t *testing.T) {
 			for _, mode := range []string{"native progress", "settled transient", "foreign error", "malformed error", "bad cleanup", "lost start", "question"} {
 				t.Run(mode, func(t *testing.T) {

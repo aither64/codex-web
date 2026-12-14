@@ -149,8 +149,8 @@ func projectTurnContext(raw json.RawMessage, threadID, turnID, cwd, cliVersion s
 	var mode struct {
 		Mode string `json:"mode"`
 	}
-	if len(payload.Mode) == 0 && (cliVersion == "0.174.0" || cliVersion == "0.175.0") {
-		// Native 0.174 persists a mode only for Plan or after an earlier
+	if len(payload.Mode) == 0 && (cliVersion == "0.174.0" || cliVersion == "0.175.0" || cliVersion == "0.177.3") {
+		// Each of these versions persists a mode only for Plan or after an earlier
 		// explicit mode (StepSettings::active_collaboration_mode). Omission
 		// therefore means Default; older and unknown formats remain strict.
 		mode.Mode = "default"

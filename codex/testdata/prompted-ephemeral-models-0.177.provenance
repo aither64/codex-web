@@ -1,0 +1,13 @@
+Upstream Codex rust-v0.177.3, commit
+58a34cdec07973026e933ce8ee6d436df11d22b9.
+Source: codex-rs/models-manager/models.json (full catalog not copied).
+738512 bytes; SHA-256 46a084eb29fd60c0c70794695f30cf0a427f02622e5c5888001bd010de64d8cb
+Derived resource: codex/ephemeral_luna_models_0177.json.
+62432 bytes; SHA-256 6ee3502083c2d11d597e370823db0ea850a77c56b621d9ea07fff7e87214814a
+Select only gpt-6-luna and change only tool_mode=direct,
+experimental_supported_tools=[] and use_responses_lite=false.
+All other selected-source Luna metadata and formatting are retained.
+Old strict and prompted resources/provenance remain unchanged.
+This records source compatibility, not native acceptance, model
+availability or tool-effect isolation. The consuming runtime must
+verify its exact executable and complete separate native checks.
