@@ -516,6 +516,10 @@ func (c *Client) ReadProject(ctx context.Context, projectID string) (ProjectMeta
 }
 
 type ThreadSettingsUpdate struct {
+	// DaybreakModel is the application-owned model saved for the next turn.
+	// It only selects the model to validate when enabling Daybreak. An empty
+	// value uses the thread's current model. Never take it from an HTTP request.
+	DaybreakModel     string  `json:"-"`
 	DaybreakEnabled   *bool   `json:"daybreakEnabled,omitempty"`
 	Model             *string `json:"model,omitempty"`
 	ReasoningEffort   *string `json:"reasoningEffort,omitempty"`

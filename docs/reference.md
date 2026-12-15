@@ -277,6 +277,13 @@ reasoning effort and saved Daybreak choice on GET. To change only the
 preference, submit `{"daybreakEnabled":true}` or `{"daybreakEnabled":false}`
 to the same endpoint while the worker is idle.
 
+If your application applies a saved model when the worker wakes up, pass that
+model in `ThreadSettingsUpdate.DaybreakModel` or use `SetThreadDaybreakForModel`
+with a pre-write callback. Resolve the saved model on the server. The client
+checks access on the thread's provider and writes only the preference. The
+response still reports the current native model and effort. Your application
+must apply the saved model before the next turn.
+
 The client reads the saved choice from the thread and resolves it against the
 model catalog for that provider before starting a turn. A new send retains the
 worker's model and effort. Steering continues the active turn. Queue operations

@@ -87,6 +87,19 @@ func TestDaybreakDiscovery(t *testing.T) {
 }
 
 func TestManualDaybreakSaveAndQueue(t *testing.T) {
+	for _, tc := range []struct {
+		name, current, saved string
+	}{
+		{"current", "selected", ""},
+		{"pending", "unsupported", "selected"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testManualDaybreakSaveAndQueue(t, tc.current, tc.saved)
+		})
+	}
+}
+
+func testManualDaybreakSaveAndQueue(t *testing.T, currentModel, savedModel string) {
 	enabled := false
 	socket := serveUnixWebsocket(t, func(conn *websocket.Conn) error {
 		if err := handshake(conn); err != nil {
@@ -98,7 +111,7 @@ func TestManualDaybreakSaveAndQueue(t *testing.T) {
 				return nil
 			}
 			params := req["params"].(map[string]any)
-			thread := map[string]any{"id": "worker", "cwd": "/work", "model": "selected", "reasoningEffort": "high", "modelProvider": "openai", "daybreakEnabled": enabled}
+			thread := map[string]any{"id": "worker", "cwd": "/work", "model": currentModel, "reasoningEffort": "high", "modelProvider": "openai", "daybreakEnabled": enabled}
 			var result any
 			switch method := req["method"]; method {
 			case "thread/read":
@@ -129,9 +142,14 @@ func TestManualDaybreakSaveAndQueue(t *testing.T) {
 	defer client.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
-	on := true
-	saved, err := client.UpdateThreadSettings(ctx, "worker", ThreadSettingsUpdate{DaybreakEnabled: &on})
-	if err != nil || saved.Daybreak != "on" || saved.Model != "selected" || saved.ReasoningEffort != "high" {
+	admissions := 0
+	beforeWrite := func() error { admissions++; return nil }
+	// An eligible current model must not authorize an ineligible saved one.
+	if _, err := client.SetThreadDaybreakForModel(ctx, "worker", "unsupported", true, beforeWrite); !errors.Is(err, ErrAccessProgramUnavailable) || admissions != 0 {
+		t.Fatalf("unsupported selection: %v, admissions %d", err, admissions)
+	}
+	saved, err := client.SetThreadDaybreakForModel(ctx, "worker", savedModel, true, beforeWrite)
+	if err != nil || admissions != 1 || saved.Daybreak != "on" || saved.Model != currentModel || saved.ReasoningEffort != "high" {
 		t.Fatalf("save: %+v, %v", saved, err)
 	}
 	if _, err := client.Queue(ctx, "worker", "Review documentation", "queue-id"); err == nil || !strings.Contains(err.Error(), "queued messages cannot select Daybreak") {
