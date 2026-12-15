@@ -21,6 +21,14 @@ import (
 // A private native daemon and synthetic provider exercise the loaded-settings
 // TOCTOU at idle teardown. No installed socket, user home or real model is used.
 func TestNativeFirstAssignmentIdleEviction(t *testing.T) {
+	runNativeFirstAssignmentIdleEviction(t, "0.174.0", false)
+}
+
+func TestNativeQueuedAssignmentIdleEviction0177(t *testing.T) {
+	runNativeFirstAssignmentIdleEviction(t, "0.177.3", true)
+}
+
+func runNativeFirstAssignmentIdleEviction(t *testing.T, version string, queued bool) {
 	for _, resumeFirst := range []bool{false, true} {
 		t.Run(fmt.Sprintf("resume-first=%t", resumeFirst), func(t *testing.T) {
 			var inference atomic.Int32
@@ -34,7 +42,7 @@ func TestNativeFirstAssignmentIdleEviction(t *testing.T) {
 			}))
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
-			integrationRequireVersion(t, exec.CommandContext(ctx, h.binary, "--version"), "codex-cli 0.174.0")
+			integrationRequireVersion(t, exec.CommandContext(ctx, h.binary, "--version"), "codex-cli "+version)
 			h.command = exec.Command(h.binary, "app-server", "--strict-config", "--listen", "unix://"+h.socket)
 			h.command.Dir = h.cwd
 			h.command.Env = h.environment()
@@ -92,7 +100,7 @@ func TestNativeFirstAssignmentIdleEviction(t *testing.T) {
 					stop()
 					t.Logf("proxy method=%s error=%v", method, err)
 					// Delay the first successful loaded metadata reply, not the native
-					// actor, until Shutdown has been submitted. This fixes the race schedule.
+					// actor, until Shutdown has been submitted. Shutdown can finish before the next RPC.
 					if method == "thread/read" && err == nil && intercepted.CompareAndSwap(false, true) {
 						var response struct {
 							Thread struct {
@@ -135,7 +143,17 @@ func TestNativeFirstAssignmentIdleEviction(t *testing.T) {
 			client := NewWithOptions(proxy, ClientOptions{ThreadSourceKinds: []string{"vscode"}})
 			defer client.Close()
 			call, stop := context.WithTimeout(ctx, 5*time.Second)
-			if resumeFirst {
+			options := TurnOptions{ThreadPolicy: policy}
+			if queued {
+				if err := client.PrepareSendWithOptions(thread, "Fixture first assignment", "first", "fixture", false, options); err != nil {
+					t.Fatal(err)
+				}
+				if resumeFirst {
+					err = client.PinUnstartedThreadForQueue(call, thread, "Fixture first assignment", "first", "fixture", options)
+				} else {
+					_, err = client.QueueWithPolicy(call, thread, "Fixture first assignment", "first", policy)
+				}
+			} else if resumeFirst {
 				used, refreshErr := client.ReconcileUnstartedThreadInstructionsWithPolicy(call, thread, policy)
 				err = refreshErr
 				if !used {
@@ -153,7 +171,24 @@ func TestNativeFirstAssignmentIdleEviction(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err := client.SendWithOptions(ctx, thread, "Fixture first assignment", "first", "fixture", TurnOptions{ThreadPolicy: policy}); err != nil {
+				if queued {
+					entry, err := client.QueueWithPolicy(ctx, thread, "Fixture first assignment", "first", policy)
+					if err != nil || entry.ClientUserMessageID != "first" {
+						t.Fatal("queue admission", entry.ID, err)
+					}
+					if err := client.ActivateThreadWithSettings(ctx, thread, ThreadSettings{Policy: policy}); err != nil {
+						t.Fatal(err)
+					}
+					entries, err := client.ListQueue(ctx, thread)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if len(entries) != 0 && entries[0].ID == entry.ID {
+						if err := client.StartQueueWithPolicy(ctx, thread, entry.ID, policy); err != nil {
+							t.Fatal(err)
+						}
+					}
+				} else if _, err := client.SendWithOptions(ctx, thread, "Fixture first assignment", "first", "fixture", options); err != nil {
 					t.Fatal(err)
 				}
 				for inference.Load() == 0 {
@@ -170,8 +205,22 @@ func TestNativeFirstAssignmentIdleEviction(t *testing.T) {
 				later, done := context.WithTimeout(ctx, time.Second)
 				_, readErr := upstream.ReadThreadMetadata(later, thread, true)
 				done()
-				if !errors.Is(readErr, context.DeadlineExceeded) {
+				// Depending on when the native loop exits, a queued settings
+				// update can stall behind Shutdown or reach an already dead actor.
+				// In the latter case the thread must remain readable.
+				var rpc *rpcCallError
+				rejected := queued && errors.As(err, &rpc) &&
+					((rpc.code == -32603 && rpc.message == "failed to update thread settings: internal error; agent loop died unexpectedly") ||
+						(rpc.code == -32600 && rpc.message == "thread not found: "+thread))
+				if rejected {
+					if readErr != nil {
+						t.Fatal("read after definite settings refusal", readErr)
+					}
+				} else if !errors.Is(readErr, context.DeadlineExceeded) {
 					t.Fatalf("later thread read was not stalled: %v", readErr)
+				}
+				if inference.Load() != 0 {
+					t.Fatal("failed admission released work")
 				}
 			}
 			if !intercepted.Load() {

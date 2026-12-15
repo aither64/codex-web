@@ -3425,7 +3425,9 @@ func (c *Client) RequireSubmissionAttemptsKnownExceptPreparedSend(
 		return err
 	}
 	lock := c.queueUpdateLock(threadID)
-	lock.Lock()
+	if err := lock.LockContext(ctx); err != nil {
+		return err
+	}
 	defer lock.Unlock()
 	prepared, err := c.isPreparedSendWithOptions(
 		threadID, text, clientID, actionContext, normalized.Digest,

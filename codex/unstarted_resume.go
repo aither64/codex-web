@@ -21,6 +21,23 @@ import (
 // True includes a failed resume attempt: the caller must return its error rather
 // than fall back to another activation path.
 func (c *Client) ReconcileUnstartedThreadInstructionsWithPolicy(ctx context.Context, threadID string, policy ThreadPolicy) (bool, error) {
+	return c.reconcileUnstarted(ctx, threadID, policy, nil)
+}
+
+// PinUnstartedThreadForQueue protects a first assignment to a still-loaded
+// member outside the application's active set. The caller must own exclusive
+// recipient admission, prepare this exact input with steered=false, and use
+// the same client and policy through QueueWithPolicy. A thread observed cold
+// stays cold. A proven empty idle thread can unload during the checks and be
+// reloaded by resume. Nil also covers threads ineligible for pinning.
+func (c *Client) PinUnstartedThreadForQueue(ctx context.Context, threadID, text, clientID, action string, options TurnOptions) error {
+	_, err := c.reconcileUnstarted(ctx, threadID, options.ThreadPolicy, func(ctx context.Context) error {
+		return c.RequireSubmissionAttemptsKnownExceptPreparedSend(ctx, threadID, text, clientID, action, options)
+	})
+	return err
+}
+
+func (c *Client) reconcileUnstarted(ctx context.Context, threadID string, policy ThreadPolicy, prepared func(context.Context) error) (bool, error) {
 	if err := validateThreadPolicy(policy); err != nil {
 		return false, err
 	}
@@ -28,7 +45,7 @@ func (c *Client) ReconcileUnstartedThreadInstructionsWithPolicy(ctx context.Cont
 	defer cancel()
 	var original *ThreadMetadata
 	for {
-		metadata, empty, err := c.unstartedThread(bounded, threadID)
+		metadata, empty, err := c.unstartedThread(bounded, threadID, prepared)
 		if err != nil {
 			return original != nil, err
 		}
@@ -42,6 +59,11 @@ func (c *Client) ReconcileUnstartedThreadInstructionsWithPolicy(ctx context.Cont
 			original = &metadata
 		} else if !sameUnstartedIdentity(*original, metadata) {
 			return true, errors.New("unstarted thread identity changed during resume admission")
+		}
+		if prepared != nil && statusValue(metadata.Status) == "notLoaded" {
+			// Idle teardown finished before admission or during a closing
+			// retry. Let the caller enqueue without loading the recipient.
+			return false, nil
 		}
 		params := c.threadResumeParams(threadID)
 		c.applyThreadPolicy(params, policy, true)
@@ -82,7 +104,7 @@ func (c *Client) ReconcileUnstartedThreadInstructionsWithPolicy(ctx context.Cont
 	}
 }
 
-func (c *Client) unstartedThread(ctx context.Context, threadID string) (ThreadMetadata, bool, error) {
+func (c *Client) unstartedThread(ctx context.Context, threadID string, prepared func(context.Context) error) (ThreadMetadata, bool, error) {
 	metadata, err := c.ReadThreadMetadata(ctx, threadID, true)
 	if err != nil {
 		return metadata, false, err
@@ -120,7 +142,14 @@ func (c *Client) unstartedThread(ctx context.Context, threadID string) (ThreadMe
 	} else if len(prompts) != 0 {
 		return metadata, false, nil
 	}
-	if err := c.RequireSubmissionAttemptsResolved(ctx, threadID); err != nil {
+	if prepared != nil {
+		// The native queue was proved empty above. The only exemption is
+		// the caller's own prepared send, with no associated queue attempt.
+		err = prepared(ctx)
+	} else {
+		err = c.RequireSubmissionAttemptsResolved(ctx, threadID)
+	}
+	if err != nil {
 		return metadata, false, err
 	}
 	goal, err := c.GetGoal(ctx, threadID)

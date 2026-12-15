@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -15,7 +16,7 @@ import (
 )
 
 func TestUnstartedResumeKeepsPolicyAndEmptyAdmission(t *testing.T) {
-	for _, scenario := range []string{"empty", "closing", "active", "turn", "queue", "goal", "goal-disabled", "goal-error", "missing-turns", "fork", "unresolved", "changed-root", "unknown-resume", "update-error", "cancel"} {
+	for _, scenario := range []string{"empty", "closing", "active", "turn", "queue", "goal", "goal-disabled", "goal-error", "missing-turns", "fork", "unresolved", "changed-root", "unknown-resume", "update-error", "cancel", "prepared", "prepared-closing", "prepared-cold", "prepared-wrong", "prepared-foreign", "prepared-error"} {
 		t.Run(scenario, func(t *testing.T) {
 			root := t.TempDir()
 			path := filepath.Join(root, "rollout.jsonl")
@@ -46,6 +47,9 @@ func TestUnstartedResumeKeepsPolicyAndEmptyAdmission(t *testing.T) {
 					case "thread/read":
 						metadataReads++
 						status := "idle"
+						if scenario == "prepared-cold" || scenario == "prepared-closing" && resumes > 0 {
+							status = "notLoaded"
+						}
 						if scenario == "active" {
 							status = "active"
 						}
@@ -92,7 +96,7 @@ func TestUnstartedResumeKeepsPolicyAndEmptyAdmission(t *testing.T) {
 							t.Errorf("resume lost accepted policy: %+v", params)
 						}
 						result = map[string]any{"thread": map[string]any{"id": "member", "cwd": root}}
-						if (scenario == "closing" || scenario == "changed-root") && resumes == 1 {
+						if (scenario == "closing" || scenario == "prepared-closing" || scenario == "changed-root") && resumes == 1 {
 							failure = "thread member is closing; retry thread/resume after the thread is closed"
 						}
 						if scenario == "unknown-resume" {
@@ -111,7 +115,7 @@ func TestUnstartedResumeKeepsPolicyAndEmptyAdmission(t *testing.T) {
 							t.Errorf("settings lost policy: %+v", params)
 						}
 						result = map[string]any{}
-						if scenario == "update-error" {
+						if scenario == "update-error" || scenario == "prepared-error" {
 							failure = "update outcome unavailable"
 						}
 					default:
@@ -135,6 +139,35 @@ func TestUnstartedResumeKeepsPolicyAndEmptyAdmission(t *testing.T) {
 				if err := client.PrepareSend("member", "pending", "pending", "fixture", false); err != nil {
 					t.Fatal(err)
 				}
+			}
+			if strings.HasPrefix(scenario, "prepared") {
+				opts := TurnOptions{ThreadPolicy: policy, Model: "model"}
+				if err := client.PrepareSendWithOptions("member", "first", "id", "assignment", false, opts); err != nil {
+					t.Fatal(err)
+				}
+				if scenario == "prepared-wrong" {
+					opts.Model = "other"
+				}
+				if scenario == "prepared-foreign" {
+					if err := client.PrepareSend("member", "second", "other", "assignment", false); err != nil {
+						t.Fatal(err)
+					}
+				}
+				err := client.PinUnstartedThreadForQueue(ctx, "member", "first", "id", "assignment", opts)
+				mu.Lock()
+				defer mu.Unlock()
+				wantErr := scenario == "prepared-wrong" || scenario == "prepared-foreign" || scenario == "prepared-error"
+				wantResumes, wantUpdates := 0, 0
+				switch scenario {
+				case "prepared", "prepared-error":
+					wantResumes, wantUpdates = 1, 1
+				case "prepared-closing":
+					wantResumes = 1
+				}
+				if (err != nil) != wantErr || resumes != wantResumes || updates != wantUpdates {
+					t.Fatal("prepared queue admission", err, resumes, updates, events)
+				}
+				return
 			}
 			used, err := client.ReconcileUnstartedThreadInstructionsWithPolicy(ctx, "member", policy)
 			mu.Lock()

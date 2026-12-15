@@ -60,6 +60,10 @@ Use `QueueWithPolicy` for application-owned queued work: adding to a loaded
 native thread can execute immediately. It applies permissions before enqueueing
 and keeps cold queues unloaded until explicit activation.
 
+For a newly created member that may still be loaded, follow the
+[first queued assignment procedure](docs/reference.md#first-queued-assignment)
+to protect the settings update from idle shutdown.
+
 Set `conversation.Target.ModelCatalog` when a conversation's provider has a
 different catalog from the shared App Server. The picker and settings validation
 both use that callback. Without it they use `Client.ListModels`.

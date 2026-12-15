@@ -41,6 +41,27 @@ application owns the execution hold and must allow this only after user action.
 Use cold history/queue reads while held and withhold event subscriptions and
 settings updates, which can otherwise resume a thread.
 
+### First queued assignment
+
+A new member can still be loaded when the application needs to queue its
+first assignment. An idle shutdown can leave a settings update waiting on
+a thread that has already stopped. For an explicit first assignment, verify
+the recipient and exclude concurrent input, queue and goal changes through
+the following calls on the same connected client. Stop on any error.
+
+1. Call `PrepareSendWithOptions` with `steered=false`.
+2. Call `PinUnstartedThreadForQueue` with the same thread, text, client
+   message ID, action and options.
+3. Call `QueueWithPolicy` with that thread, text, ID and `options.ThreadPolicy`.
+   A loaded thread can start the assignment immediately.
+
+The pin skips a member observed unloaded. If an idle member unloads after
+the check, resume can load it again before enqueueing. This is safe only
+because the client first verifies that the member has no saved work and
+the application holds exclusive admission. A nil error can also mean the
+member was ineligible for pinning. Keep the ordinary queue policy and
+receipt checks in either case.
+
 ### Optional native goals
 
 `GetGoal` passively returns a persisted native goal or nil. Unlike the legacy

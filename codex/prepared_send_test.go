@@ -369,7 +369,13 @@ func TestPreparedSendExceptionHoldsQueueLockAcrossKnownCheck(t *testing.T) {
 	if releasedEarly {
 		lock.Unlock()
 	}
+	cancelled, stop := context.WithCancel(ctx)
+	stop()
+	err := client.RequireSubmissionAttemptsKnownExceptPreparedSend(cancelled, "root", "message", "own", "action", TurnOptions{})
 	close(release)
+	if err != context.Canceled {
+		t.Errorf("cancelled proof waited for the queue lock: %v", err)
+	}
 	if err := <-result; err != nil {
 		t.Fatal(err)
 	}
