@@ -52,7 +52,8 @@ const directoryFields = {objective: "Objective", blocker: "Blocker", wait_for: "
 function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
   const strip = get("strip"), dialog = get("dialog"), closeButton = get("close");
   if (typeof directory.goalPage !== "function") { strip.hidden = true; return; }
-  const title = get("title"), details = get("details"), status = get("status"), value = get("objective");
+  const title = get("title"), details = get("details"), status = get("status"), objective = get("objective");
+  const selectedDetails = directory.selectedDetails === true;
   const element = (tag, text = "") => {
     const node = document.createElement(tag);
     node.textContent = text;
@@ -69,6 +70,8 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
     node.value = id;
     return node;
   };
+  const value = selectedDetails ? element("p") : objective;
+  if (selectedDetails) value.className = "goal-text";
   const next = button("Next"), reload = button("Reload goals");
   closeButton.before(next, reload);
   Object.assign(closeButton.parentElement.style, {position: "sticky", bottom: "0", zIndex: "1", background: "var(--panel)"});
@@ -91,7 +94,7 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
     budgetMode.append(unknownBudget);
   }
   const fieldSupported = typeof directory.goalField === "function" && typeof directory.canReadField === "function";
-  const fields = fieldSupported || writing ? element("div") : null;
+  const fields = fieldSupported || writing || selectedDetails ? element("div") : null;
   const goal = fields && element("select");
   const field = fieldSupported ? element("select") : null;
   const showField = fieldSupported ? button("Show field") : null;
@@ -101,9 +104,10 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
     return node;
   };
   const fieldLabel = fieldSupported && label("Field", field);
+  const goalLabel = fields && label("Goal", goal);
   if (fields) {
     fields.className = "stack";
-    fields.append(label("Goal", goal));
+    fields.append(goalLabel);
     if (fieldSupported) {
       field.append(...Object.entries(directoryFields).map(([id, name]) => option(id, name)));
       value.tabIndex = 0;
@@ -126,6 +130,11 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
     value.textContent = "";
     value.hidden = true;
   }
+  function showObjective(text = "") {
+    if (!selectedDetails) return;
+    objective.hidden = !chosen();
+    objective.textContent = objective.hidden ? "" : text || "Objective unavailable.";
+  }
   function retireField(message = "") {
     // The callback observes the original field grant. A new grant requires
     // a new mount, even if the directory itself is still current.
@@ -138,6 +147,7 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
         document.activeElement === value || !writing && fields.contains(document.activeElement)) title.focus({preventScroll: true});
     fieldLabel.hidden = showField.hidden = true;
     if (!showingEditObjective) clearValue();
+    showObjective();
     if (fieldFeedback || message) feedback(message, true);
   }
   function fieldAllowed() {
@@ -203,7 +213,8 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
     strip.hidden = !current;
     const readField = fieldAllowed();
     if (fields) {
-      fields.hidden = !current || !(writing || readField) || !page?.goals.length;
+      fields.hidden = !current || !(writing || readField || selectedDetails && page?.goals.length > 1) || !page?.goals.length;
+      goalLabel.hidden = selectedDetails && page?.goals.length < 2;
       goal.disabled = Boolean(changing || pending && !pending.selection || editing?.scope);
     }
     if (fieldSupported) {
@@ -248,10 +259,39 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
     next.disabled = reload.disabled = Boolean(pending || changing);
     reload.hidden = !reloadNeeded;
   }
+  function showSelectedDetails() {
+    if (!selectedDetails) return;
+    const row = chosen();
+    const property = (name, text) => {
+      const pair = element("div");
+      pair.append(element("dt", name), element("dd", text));
+      return pair;
+    };
+    details.replaceChildren();
+    details.hidden = !row;
+    showObjective();
+    if (!row) return;
+    details.append(property("Status", row.locked ? `${directoryStatuses[row.status]} · Locked` : directoryStatuses[row.status]));
+    if (directory.accounting === true) {
+      const [budgetText, tokens, elapsed] = goalAccounting(row);
+      details.append(property("Token usage", tokens), property("Token budget", budgetText), property("Time spent", elapsed));
+    }
+    const name = id => {
+      const index = page.goals.findIndex(goal => goal.id === id);
+      return index < 0 ? "Another goal" : `Goal ${index + 1}`;
+    };
+    if (row.parent !== null) details.append(property("Parent goal", name(row.parent)));
+    if (row.replacedBy !== null) details.append(property("Replaced by", name(row.replacedBy)));
+  }
+  function readSelectedObjective() {
+    const row = chosen();
+    if (!selectedDetails || !row || !fieldAllowed()) return;
+    void read({selection: {scope: page.scope, id: row.id, field: "objective"}, preview: true});
+  }
   function showPage(result) {
     page = result;
     const rows = result?.goals ?? [];
-    details.replaceChildren(...rows.map(row => {
+    if (!selectedDetails) details.replaceChildren(...rows.map(row => {
       const pair = element("div"), id = element("dt", row.id);
       id.className = "goal-text";
       const description = element("dd");
@@ -264,11 +304,13 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
     }));
     details.hidden = rows.length === 0;
     if (fields) {
-      goal.replaceChildren(...rows.map(row => option(row.id, row.id)));
+      goal.replaceChildren(...rows.map((row, i) => option(row.id, selectedDetails ?
+        `Goal ${i + 1} · ${directoryStatuses[row.status]}` : row.id)));
       if (rows.some(row => row.id === preferredID)) goal.value = preferredID;
       if (field) field.value = "objective";
     }
     clearValue();
+    showSelectedDetails();
   }
   function clear() {
     pending?.controller.abort();
@@ -299,19 +341,21 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
 
   // The negotiated client validates structure and owns the read deadline.
   // Keep the initiating page, cut and field attached to this dialog read.
-  async function read({cursor, selection, message = ""} = {}) {
+  async function read({cursor, selection, message = "", preview = false} = {}) {
     if (!dialog.open || !available() || pending || changing) return;
     if (selection && !fieldAllowed()) { controls(); return; }
-    const previous = page, controller = new AbortController(), request = {controller, selection};
+    const previous = page, controller = new AbortController(), request = {controller, selection, preview};
     const {signal} = controller;
     pending = request;
     reloadNeeded = false;
     clearValue();
-    feedback(selection ? "Loading field…" : "Loading goals…", Boolean(selection));
+    if (preview) showObjective("Loading objective…");
+    else feedback(selection ? "Loading field…" : "Loading goals…", Boolean(selection));
     controls();
     if (signal.aborted) return;
     const current = () => pending === request && dialog.open && page === previous && !signal.aborted &&
-      (!selection || goal.value === selection.id && field.value === selection.field);
+      (!selection || goal.value === selection.id && (preview || field.value === selection.field));
+    let loadedPage = false;
     try {
       const result = selection ? await directory.goalField({...selection, signal}) : await directory.goalPage({cursor, signal, ...(directory.accounting === true ? {accounting: true} : {})});
       if (!current()) return;
@@ -319,14 +363,21 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
       if (selection) {
         if (!fieldAllowed()) { controls(); return; }
         if (result.scope !== selection.scope || result.id !== selection.id || result.field !== selection.field) throw new Error();
-        feedback(result.value === null ? "No value." : "", true);
-        value.textContent = result.value ?? "";
-        value.hidden = result.value === null;
+        const isObjective = selectedDetails && selection.field === "objective";
+        if (isObjective) showObjective(result.value);
+        if (!preview) {
+          feedback(result.value === null ? "No value." : "", true);
+          if (!isObjective) {
+            value.textContent = result.value ?? "";
+            value.hidden = result.value === null;
+          }
+        }
       } else {
         if (cursor !== undefined && (result.scope !== previous.scope || result.next === cursor)) {
           throw Object.assign(new Error(), {code: "goal_stale"});
         }
         showPage(result);
+        loadedPage = true;
         const notice = typeof message === "function" ? message(result) : message;
         feedback(notice || (result.goals.length ? "" : "No goals."));
         dialog.scrollTop = 0;
@@ -339,7 +390,10 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
       if (selection && error.status === 403) {
         retireField("This goal field is unavailable.");
         controls();
+      } else if (preview && error.code !== "goal_stale" && error.code !== "goal_missing") {
+        showObjective();
       } else if (selection && error.status === 404 && error.code === "goal_missing") {
+        if (preview) showObjective();
         feedback("This goal is no longer available.", true);
       } else {
         if (editing) editing.scope = null;
@@ -352,6 +406,7 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
       if (pending === request) {
         pending = null;
         controls();
+        if (loadedPage) readSelectedObjective();
       }
     }
   }
@@ -522,17 +577,20 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
     void read();
   });
   if (fields) {
-    const selectionChanged = () => {
+    const selectionChanged = goalChanged => {
       if (changing || pending && !pending.selection) return;
+      if (!goalChanged && pending?.preview) return;
       preferredID = goal.value;
       pending?.controller.abort();
       pending = null;
       clearValue();
+      if (goalChanged) showSelectedDetails();
       feedback("");
       controls();
+      if (goalChanged) readSelectedObjective();
     };
-    goal.addEventListener("change", selectionChanged);
-    field?.addEventListener("change", selectionChanged);
+    goal.addEventListener("change", () => selectionChanged(true));
+    field?.addEventListener("change", () => selectionChanged(false));
     showField?.addEventListener("click", () => {
       if (page?.goals.some(row => row.id === goal.value) && Object.hasOwn(directoryFields, field.value)) {
         void read({selection: {scope: page.scope, id: goal.value, field: field.value}});
