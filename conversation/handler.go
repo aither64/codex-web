@@ -60,6 +60,8 @@ type Capabilities struct {
 	EventStream     bool
 	Retry           bool
 	RetryActivity   bool
+
+	DurableDeliveryV2 bool
 }
 
 type Handler struct {
@@ -216,6 +218,18 @@ func (handler *Handler) ServeHTTP(response http.ResponseWriter, request *http.Re
 		writeError(response, http.StatusServiceUnavailable, "Codex service is unavailable")
 		return
 	}
+	var deliveryV2 *stagedDeliveryV2
+	if resolved.Capabilities.DurableDeliveryV2 && (operation == "deliveries" || strings.HasPrefix(operation, "deliveries/")) {
+		response.Header().Set("Cache-Control", "no-store")
+		response.Header().Set("X-Content-Type-Options", "nosniff")
+		if !handler.requireSupport(response, request, resolved.Operations.DeliveriesV2 != nil) {
+			return
+		}
+		deliveryV2 = handler.stageDeliveryV2(response, request, strings.TrimPrefix(operation, "deliveries"))
+		if deliveryV2 == nil {
+			return
+		}
+	}
 	verifyContext, cancel := context.WithTimeout(request.Context(), 5*time.Second)
 	err = resolved.Operations.Verify.Verify(verifyContext, resolved.Identity)
 	cancel()
@@ -230,6 +244,10 @@ func (handler *Handler) ServeHTTP(response http.ResponseWriter, request *http.Re
 			return
 		}
 		defer resolved.MutationLock.Unlock()
+	}
+	if deliveryV2 != nil {
+		handler.deliveriesV2(response, request, resolved, *deliveryV2)
+		return
 	}
 	handler.serveOperation(response, request, resolved, operation)
 }

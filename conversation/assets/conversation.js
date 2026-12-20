@@ -8,8 +8,8 @@ import {refreshPolicy, createRefreshNotice} from "./refresh.js?v=1";
 import {mountRetryControls} from "./retry.js?v=1";
 export {createDeliveryRetryScheduler} from "./delivery_retry.js?v=1";
 import {createDeliveryRetryScheduler} from "./delivery_retry.js?v=1";
-import {createDeliverySender, mountDeliveryStatuses, deliveryStatusPresentation, validateDeliveryCollection} from "./deliveries.js?v=4";
-export {mountDeliveryStatuses, validateDeliveryStatus, validateDeliveryCollection, deliveryStatusPresentation} from "./deliveries.js?v=4";
+import {createDeliverySender, mountDeliveryStatuses, deliveryStatusPresentation, validateDeliveryCollection, validateDeliveryStatusV2, validateDeliveryCollectionV2} from "./deliveries.js?v=5";
+export {mountDeliveryStatuses, validateDeliveryStatus, validateDeliveryCollection, deliveryStatusPresentation} from "./deliveries.js?v=5";
 export {mountGoalView, validGoalSnapshot, sameGoalIntent} from "./goal-ui.js?v=15";
 export {mountRetryControls, retryStatusText} from "./retry.js?v=1";
 export {mountRetryActivity, retryActivityPresentation} from "./retry_activity.js?v=2";
@@ -346,7 +346,7 @@ function validateGoalField(payload, selection) {
 export function createConversationClient(options) {
   const target = conversationTarget(options);
   const fetchRequest = options.fetch || globalThis.fetch.bind(globalThis);
-  const request = async (operation, init = {}) => {
+  const request = async (operation, init = {}, expectedStatus) => {
     const headers = {...(init.headers || {})};
     if (init.body !== undefined) headers["Content-Type"] = "application/json";
     const reading = !init.method || init.method === "GET";
@@ -378,6 +378,9 @@ export function createConversationClient(options) {
         error.clientUserMessageId = typeof payload.clientUserMessageId === "string" ? payload.clientUserMessageId : "";
         error.delivery = typeof payload.delivery === "string" ? payload.delivery : "";
         throw error;
+      }
+      if (expectedStatus !== undefined && response.status !== expectedStatus) {
+        throw new Error("Missing durable delivery acknowledgement");
       }
       return payload;
     };
@@ -459,6 +462,20 @@ export function createConversationClient(options) {
     deliveries: (options) => read("deliveries", options),
     delivery: (id, options) => read(`deliveries/${encodeOpaquePathSegment(id, "delivery id")}`, options),
     admitDelivery: (input) => request("deliveries", {method: "POST", body: JSON.stringify(input)}),
+    deliveriesV2: async ({scope, signal} = {}) => validateDeliveryCollectionV2(await read("deliveries", {signal}), scope),
+    deliveryV2: async (id, {scope, signal} = {}) => validateDeliveryStatusV2(
+      await read(`deliveries/${encodeOpaquePathSegment(id, "delivery id")}`, {signal}), scope, id,
+    ),
+    admitDeliveryV2: async (input, {scope, signal} = {}) => {
+      const status = validateDeliveryStatusV2(await request("deliveries", {
+        method: "POST", body: JSON.stringify(input), signal,
+      }, 202), scope, input.clientUserMessageId);
+      if (status.mode !== undefined && status.mode !== input.mode) throw new Error("Delivery mode changed");
+      return status;
+    },
+    dropDeliveryV2: async (id, {scope, signal} = {}) => validateDeliveryStatusV2(
+      await request(`deliveries/${encodeOpaquePathSegment(id, "delivery id")}`, {method: "DELETE", signal}), scope, id,
+    ),
     models: async (options) => (await read("models", options)) || [],
     modes: async (options) => (await read("collaboration-modes", options)) || [],
     queue: async (options) => (await read("queue", options)) || [],

@@ -170,3 +170,46 @@ export function mountDeliveryStatuses(root, {client, onMetadata, onCopy, isCurre
   void refresh();
   return {refresh, present, observeTranscript, destroy() { stopped = true; retainedEntries = []; clearTimeout(timer); document.removeEventListener?.("visibilitychange", visible); }};
 }
+
+const v2Modes = new Set(["send", "steer", "queue"]);
+const v2Terminal = new Set(["sent", "not_sent", "withdrawn"]);
+const v2States = new Set([...v2Terminal, "queued", "dispatching", "pending", "unknown"]);
+const positiveSafeInteger = value => Number.isSafeInteger(value) && value > 0;
+const validV2Id = value => typeof value === "string" && idPattern.test(value);
+const validReceiptId = value => typeof value === "string" && value.length > 0 && value.length <= 256 &&
+  value !== "." && value !== ".." && !/[\/\x00]/.test(value);
+
+export function validateDeliveryStatusV2(value, scope = value?.scope, id = value?.clientUserMessageId) {
+  const receipt = value?.receipt;
+  if (value?.version !== 2 || typeof scope !== "string" || !scope || value.scope !== scope ||
+      !validV2Id(id) || value.clientUserMessageId !== id || !positiveSafeInteger(value.sequence) || !v2States.has(value.state) ||
+      !(v2Modes.has(value.mode) || value.mode === undefined && value.state === "withdrawn") ||
+      (value.state === "sent" ? !receipt || typeof receipt.eventKind !== "string" ||
+        !/^[a-z][a-z0-9_]{0,63}$/.test(receipt.eventKind) || !positiveSafeInteger(receipt.eventSequence) ||
+        (value.mode === "steer" || receipt.turnId !== undefined) && !validReceiptId(receipt.turnId) ||
+        (value.mode === "queue" || receipt.queueId !== undefined) && !validReceiptId(receipt.queueId) : receipt !== undefined)) {
+    throw new Error("Invalid durable delivery status");
+  }
+  return value;
+}
+
+export function validateDeliveryCollectionV2(value, scope = value?.scope) {
+  if (value?.version !== 2 || typeof scope !== "string" || !scope || value.scope !== scope ||
+      typeof value.canEnqueue !== "boolean" || !Array.isArray(value.modes) || value.modes.some(mode => !v2Modes.has(mode)) ||
+      new Set(value.modes).size !== value.modes.length ||
+      (value.canEnqueue ? !value.modes.length || typeof value.selection !== "string" || !digestPattern.test(value.selection) :
+        value.selection !== undefined) || !Array.isArray(value.entries) || value.entries.length > 120) {
+    throw new Error("Invalid durable delivery collection");
+  }
+  let sequence = 0, recent = 0;
+  const seen = new Set();
+  for (const entry of value.entries) {
+    validateDeliveryStatusV2(entry, scope);
+    if (entry.sequence <= sequence || seen.has(entry.clientUserMessageId)) throw new Error("Invalid durable delivery order");
+    sequence = entry.sequence;
+    seen.add(entry.clientUserMessageId);
+    if (v2Terminal.has(entry.state)) recent++;
+  }
+  if (recent > 100 || value.entries.length - recent > 20) throw new Error("Invalid durable delivery collection size");
+  return value;
+}

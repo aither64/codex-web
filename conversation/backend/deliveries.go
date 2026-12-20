@@ -62,3 +62,72 @@ type DeliveryError struct {
 }
 
 func (e *DeliveryError) Error() string { return e.Code }
+
+// DurableDeliveriesV2 admits application-owned input before native readiness.
+// Resolve and verify local authority without native I/O. Admit and Drop recheck
+// mutation authority under the application's mutation lock before changing the
+// inbox. Collection and exact lookup only observe durable state.
+type DurableDeliveriesV2 interface {
+	DeliveriesV2(context.Context, Identity) (DeliveryCollectionV2, error)
+	AdmitDeliveryV2(context.Context, Identity, DeliveryRequestV2) (DeliveryStatusV2, error)
+	DeliveryV2(context.Context, Identity, string) (DeliveryStatusV2, error)
+	DropDeliveryV2(context.Context, Identity, string) (DeliveryStatusV2, error)
+}
+
+type DeliveryMode string
+
+const (
+	DeliverySend  DeliveryMode = "send"
+	DeliverySteer DeliveryMode = "steer"
+	DeliveryQueue DeliveryMode = "queue"
+)
+
+type DeliveryRequestV2 struct {
+	Version             int          `json:"version"`
+	ClientUserMessageID string       `json:"clientUserMessageId"`
+	Message             string       `json:"message"`
+	AttachmentIDs       []string     `json:"attachmentIds,omitempty"`
+	Selection           string       `json:"selection"`
+	Mode                DeliveryMode `json:"mode"`
+	TurnID              string       `json:"turnId,omitempty"`
+}
+
+type DeliveryState string
+
+const (
+	DeliveryQueued      DeliveryState = "queued"
+	DeliveryDispatching DeliveryState = "dispatching"
+	DeliveryPending     DeliveryState = "pending"
+	DeliverySent        DeliveryState = "sent"
+	DeliveryNotSent     DeliveryState = "not_sent"
+	DeliveryUnknown     DeliveryState = "unknown"
+	DeliveryWithdrawn   DeliveryState = "withdrawn"
+)
+
+// DeliveryReceiptV2 identifies a proved native event without returning
+// private input or raw diagnostics. A plain Send need not have a turn ID.
+type DeliveryReceiptV2 struct {
+	EventKind     string `json:"eventKind"`
+	EventSequence uint64 `json:"eventSequence"`
+	TurnID        string `json:"turnId,omitempty"`
+	QueueID       string `json:"queueId,omitempty"`
+}
+
+type DeliveryStatusV2 struct {
+	Version             int                `json:"version"`
+	ClientUserMessageID string             `json:"clientUserMessageId"`
+	Scope               string             `json:"scope"`
+	Sequence            uint64             `json:"sequence"`
+	Mode                DeliveryMode       `json:"mode,omitempty"`
+	State               DeliveryState      `json:"state"`
+	Receipt             *DeliveryReceiptV2 `json:"receipt,omitempty"`
+}
+
+type DeliveryCollectionV2 struct {
+	Version    int                `json:"version"`
+	Scope      string             `json:"scope"`
+	CanEnqueue bool               `json:"canEnqueue"`
+	Selection  string             `json:"selection,omitempty"`
+	Modes      []DeliveryMode     `json:"modes"`
+	Entries    []DeliveryStatusV2 `json:"entries"`
+}

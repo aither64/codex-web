@@ -93,6 +93,7 @@ type Operations struct {
 	GoalWrite       GoalWriter
 	Stop            Stopper
 	Deliveries      DurableDeliveries
+	DeliveriesV2    DurableDeliveriesV2
 	Verify          Verifier
 	Read            Reader
 	Page            PageReader

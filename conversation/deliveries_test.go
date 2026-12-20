@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aither64/codex-web/conversation/backend"
 )
@@ -220,5 +222,120 @@ func TestDurableDeliveryCollectionOmitsSentOnlyAfterFullValidation(t *testing.T)
 				t.Fatal(response.Code, response.Body.String())
 			}
 		})
+	}
+}
+
+type deliveryFixtureV2 struct {
+	collection backend.DeliveryCollectionV2
+	status     backend.DeliveryStatusV2
+	input      backend.DeliveryRequestV2
+	admits     int
+	drops      int
+}
+
+func (f *deliveryFixtureV2) DeliveriesV2(context.Context, backend.Identity) (backend.DeliveryCollectionV2, error) {
+	return f.collection, nil
+}
+
+func (f *deliveryFixtureV2) AdmitDeliveryV2(_ context.Context, _ backend.Identity, input backend.DeliveryRequestV2) (backend.DeliveryStatusV2, error) {
+	f.admits++
+	f.input = input
+	return f.status, nil
+}
+
+func (f *deliveryFixtureV2) DeliveryV2(context.Context, backend.Identity, string) (backend.DeliveryStatusV2, error) {
+	return f.status, nil
+}
+
+func (f *deliveryFixtureV2) DropDeliveryV2(context.Context, backend.Identity, string) (backend.DeliveryStatusV2, error) {
+	f.drops++
+	return f.status, nil
+}
+
+func TestDurableDeliveryV2PreNativeReceiptAndPassiveRead(t *testing.T) {
+	h, b, target, _ := neutralFixture(t)
+	scope, selection := target.Identity.ScopeKey, strings.Repeat("a", 64)
+	f := &deliveryFixtureV2{status: backend.DeliveryStatusV2{
+		Version: 2, ClientUserMessageID: attempt, Scope: scope, Sequence: 1, Mode: backend.DeliverySend, State: backend.DeliveryQueued,
+	}}
+	target.Operations.DeliveriesV2 = f
+	body := `{"version":2,"clientUserMessageId":"` + attempt + `","message":"  original  ","selection":"` + selection + `","mode":"send"}`
+	if w := callNeutral(h, "POST", "deliveries", body); w.Code != 501 || f.admits != 0 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	target.Capabilities.DurableDeliveryV2 = true
+
+	for range 2 {
+		w := callNeutral(h, "POST", "deliveries", body)
+		if w.Code != 202 || w.Header().Get("Cache-Control") != "no-store" || !strings.Contains(w.Body.String(), `"state":"queued"`) ||
+			strings.Contains(w.Body.String(), "original") || strings.Contains(w.Body.String(), "receipt") {
+			t.Fatal(w.Code, w.Body.String())
+		}
+	}
+	if f.input.Message != "original" {
+		t.Fatal("provider did not receive canonical text")
+	}
+	f.status.State = backend.DeliverySent
+	f.status.Receipt = &backend.DeliveryReceiptV2{EventKind: "input_received", EventSequence: 4}
+	f.collection = backend.DeliveryCollectionV2{Version: 2, Scope: scope, CanEnqueue: true, Selection: selection,
+		Modes: []backend.DeliveryMode{backend.DeliverySend}, Entries: []backend.DeliveryStatusV2{f.status}}
+	for _, route := range []string{"deliveries", "deliveries/" + attempt} {
+		w := callNeutral(h, "GET", route, "")
+		if w.Code != 200 || !strings.Contains(w.Body.String(), `"eventSequence":4`) || strings.Contains(w.Body.String(), "turnId") {
+			t.Fatal(w.Code, w.Body.String())
+		}
+	}
+	if f.admits != 2 || f.drops != 0 || len(b.sends) != 0 {
+		t.Fatal("passive status triggered admission, withdrawal or native send")
+	}
+	w := callNeutral(h, "DELETE", "deliveries/"+attempt, "")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"state":"sent"`) || f.drops != 1 {
+		t.Fatal(w.Code, w.Body.String(), f.drops)
+	}
+	f.status.Mode, f.status.State, f.status.Receipt = "", backend.DeliveryWithdrawn, nil
+	for _, method := range []string{"DELETE", "POST"} {
+		route, input := "deliveries/"+attempt, ""
+		if method == "POST" {
+			route, input = "deliveries", body
+		}
+		w := callNeutral(h, method, route, input)
+		if w.Code >= 300 || !strings.Contains(w.Body.String(), `"state":"withdrawn"`) || strings.Contains(w.Body.String(), "mode") {
+			t.Fatal(w.Code, w.Body.String())
+		}
+	}
+}
+
+func TestDurableDeliveryV2RejectsInputBeforeLockOrProvider(t *testing.T) {
+	h, b, target, _ := neutralFixture(t)
+	f := new(deliveryFixtureV2)
+	target.Operations.DeliveriesV2, target.Capabilities.DurableDeliveryV2 = f, true
+	r := httptest.NewRequest("POST", "/codex/conversations/application-id/deliveries", strings.NewReader("{}"))
+	r.Header.Set("Origin", "https://foreign.test")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != 403 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	if err := target.MutationLock.Lock(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	defer target.MutationLock.Unlock()
+	valid := `{"version":2,"clientUserMessageId":"` + attempt + `","message":"input","selection":"` + strings.Repeat("a", 64) + `","mode":"send"}`
+	for _, input := range []string{`{}`, strings.Replace(valid, `"version":2`, `"version":1`, 1),
+		strings.Replace(valid, `"send"`, `"steer"`, 1), strings.TrimSuffix(valid, "}") + `,"turnId":"unexpected"}`,
+		strings.TrimSuffix(valid, "}") + `,"nativeId":"foreign"}`, strings.TrimSuffix(valid, "}") + `,"mode":"send"}`,
+		strings.Replace(valid, `"mode"`, `"Mode"`, 1), valid + "{}"} {
+		req := httptest.NewRequest("POST", "/codex/conversations/application-id/deliveries", strings.NewReader(input))
+		req.Header.Set("Origin", "https://portal.test")
+		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req.WithContext(ctx))
+		cancel()
+		if w.Code != 400 {
+			t.Fatal(w.Code, w.Body.String())
+		}
+	}
+	if f.admits != 0 || len(b.identities) != 0 {
+		t.Fatal("invalid input reached verifier or provider")
 	}
 }
