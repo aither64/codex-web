@@ -82,7 +82,7 @@ func (p *HistoryPool) Close() {
 }
 
 func (c *Client) historyRequest(ctx context.Context, method string, params any, result any) error {
-	if c.options.HistoryReader == nil {
+	if _, loaded := ctx.Value(loadedSendKey{}).(loadedSend); loaded || c.options.HistoryReader == nil {
 		return c.Request(ctx, method, params, result)
 	}
 	return c.options.HistoryReader.Request(ctx, method, params, result)

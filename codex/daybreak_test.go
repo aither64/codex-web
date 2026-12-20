@@ -12,11 +12,24 @@ import (
 )
 
 func TestManualDaybreakSend(t *testing.T) {
+	testDaybreakSend(t, false)
+}
+
+func TestLoadedDaybreakSend(t *testing.T) {
+	testDaybreakSend(t, true)
+}
+
+func testDaybreakSend(t *testing.T, loaded bool) {
+	t.Helper()
 	socket := serveUnixWebsocket(t, func(conn *websocket.Conn) error {
 		if err := handshake(conn); err != nil {
 			return err
 		}
-		for _, method := range []string{"thread/resume", "thread/turns/list", "model/list", "turn/start"} {
+		methods := []string{"thread/resume", "thread/turns/list", "model/list", "turn/start"}
+		if loaded {
+			methods[0], methods[1] = "thread/turns/list", "thread/read"
+		}
+		for _, method := range methods {
 			req, err := readObject(conn)
 			if err != nil {
 				return err
@@ -27,8 +40,11 @@ func TestManualDaybreakSend(t *testing.T) {
 			params := req["params"].(map[string]any)
 			var result any
 			switch method {
-			case "thread/resume":
-				result = map[string]any{"thread": map[string]any{"id": "worker", "model": "selected", "reasoningEffort": "xhigh", "modelProvider": "subscription", "daybreakEnabled": true}}
+			case "thread/resume", "thread/read":
+				result = map[string]any{"thread": map[string]any{
+					"id": "worker", "model": "selected", "reasoningEffort": "xhigh", "modelProvider": "subscription",
+					"daybreakEnabled": true, "status": map[string]any{"type": "idle"},
+				}}
 			case "thread/turns/list":
 				result = map[string]any{"data": []any{}}
 			case "model/list":
@@ -53,6 +69,12 @@ func TestManualDaybreakSend(t *testing.T) {
 	defer client.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
+	if loaded {
+		if err := client.Ensure(ctx); err != nil {
+			t.Fatal(err)
+		}
+		ctx = client.LoadedSendContext("worker")(ctx)
+	}
 	receipt, err := client.Send(ctx, "worker", "Summarize this README.", "manual-id", "")
 	if err != nil || receipt.TurnID != "turn-1" {
 		t.Fatalf("send: %+v, %v", receipt, err)

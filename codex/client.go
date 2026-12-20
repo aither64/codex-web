@@ -1164,6 +1164,16 @@ func (c *Client) requestWithAdmission(ctx context.Context, method string, params
 			return errors.New("observer client cannot mutate or answer a thread")
 		}
 	}
+	if warm, ok := ctx.Value(loadedSendKey{}).(loadedSend); ok {
+		if warm.client != c || warm.generation == 0 {
+			return &TransportError{Err: errConnectionChanged}
+		}
+		switch method {
+		case "thread/resume", "thread/start", "thread/fork", "thread/settings/update", "thread/metadata/update":
+			return errors.New("loaded send cannot change thread lifecycle or settings")
+		}
+		return c.requestConnectedAdmission(ctx, warm.generation, method, params, result, admit)
+	}
 	if err := c.Ensure(ctx); err != nil {
 		return err
 	}
@@ -5526,6 +5536,32 @@ func (c *Client) Send(
 	)
 }
 
+type loadedSendKey struct{}
+
+type loadedSend struct {
+	client     *Client
+	thread     string
+	generation uint64
+}
+
+// LoadedSendContext captures the ready connection once for the given thread.
+// Apply the returned function to the contexts for one admission and Send.
+// SendWithOptions skips resume and policy changes and uses the loaded settings.
+// The caller must prove those settings and the thread are still authorized.
+// The scope never reconnects, and an unavailable connection still permits
+// local receipts.
+func (c *Client) LoadedSendContext(threadID string) func(context.Context) context.Context {
+	c.connectionMu.Lock()
+	defer c.connectionMu.Unlock()
+	scope := loadedSend{client: c, thread: threadID}
+	if c.connection != nil && c.ready == c.generation && !c.closed && !c.observerFrozen {
+		scope.generation = c.generation
+	}
+	return func(ctx context.Context) context.Context {
+		return context.WithValue(ctx, loadedSendKey{}, scope)
+	}
+}
+
 // SendWithOptions submits a client-correlated message with optional App Server
 // turn settings. Model and ReasoningEffort are sent only when this call starts
 // an idle turn. AdditionalContext is valid for both turn/start and turn/steer,
@@ -5536,6 +5572,10 @@ func (c *Client) SendWithOptions(
 	options TurnOptions,
 ) (receipt SendReceipt, err error) {
 	ctx = context.WithValue(ctx, deliveryIdentityKey{}, deliveryIdentity{threadID, clientUserMessageID})
+	warm, loaded := ctx.Value(loadedSendKey{}).(loadedSend)
+	if loaded && (warm.client != c || warm.thread == "" || warm.thread != threadID) {
+		return SendReceipt{}, &UnknownSendOutcomeError{Err: errors.New("loaded send thread changed")}
+	}
 	started := time.Now()
 	defer func() { c.observeDelivery(ctx, "send", started, err) }()
 	normalizedOptions, err := normalizeTurnOptions(options)
@@ -5573,15 +5613,29 @@ func (c *Client) SendWithOptions(
 	refuseUnwritten := func(err error) (SendReceipt, error) {
 		return c.unwrittenSendOutcome(ctx, threadID, text, clientUserMessageID, actionContext, normalizedOptions.Digest, !attempted, err)
 	}
-	var resumed struct {
-		Thread ThreadMetadata `json:"thread"`
-	}
-	if err := c.resumeWithPolicyResponse(ctx, threadID, normalizedOptions.ThreadPolicy, normalizedOptions.ThreadPolicy != (ThreadPolicy{}), &resumed); err != nil {
-		return refuseUnwritten(err)
+	var metadata ThreadMetadata
+	if !loaded {
+		var resumed struct {
+			Thread ThreadMetadata `json:"thread"`
+		}
+		if err := c.resumeWithPolicyResponse(ctx, threadID, normalizedOptions.ThreadPolicy, normalizedOptions.ThreadPolicy != (ThreadPolicy{}), &resumed); err != nil {
+			return refuseUnwritten(err)
+		}
+		metadata = resumed.Thread
 	}
 	turnID, err := c.ActiveTurnID(ctx, threadID)
 	if err != nil {
 		return refuseUnwritten(err)
+	}
+	if loaded {
+		metadata, err = c.ReadThreadMetadata(ctx, threadID, true)
+		if err != nil {
+			return refuseUnwritten(err)
+		}
+		status := metadata.Status["type"]
+		if !(status == "idle" && turnID == "" || status == "active" && turnID != "") {
+			return refuseUnwritten(errors.New("send requires a current loaded turn state"))
+		}
 	}
 	steered := turnID != ""
 	if attempted && attempt.Steered != steered {
@@ -5589,7 +5643,7 @@ func (c *Client) SendWithOptions(
 	}
 	var selection *turnProgramSelection
 	if !steered && c.options.ManageDaybreak {
-		selection, err = c.turnProgram(ctx, threadID, resumed.Thread, normalizedOptions.Model, normalizedOptions.ReasoningEffort)
+		selection, err = c.turnProgram(ctx, threadID, metadata, normalizedOptions.Model, normalizedOptions.ReasoningEffort)
 		if err != nil {
 			return refuseUnwritten(err)
 		}
@@ -5628,7 +5682,11 @@ func (c *Client) SendWithOptions(
 		if errors.As(requestErr, &refusal) && (refusal.code == -32600 || refusal.code == -32601 || refusal.code == -32602) {
 			return c.restoreUnwrittenSendOutcome(ctx, threadID, text, clientUserMessageID, actionContext, normalizedOptions.Digest, admissionClaim, requestErr)
 		}
-		reconcileContext, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		reconcileContext := context.Background()
+		if loaded {
+			reconcileContext = context.WithoutCancel(ctx)
+		}
+		reconcileContext, cancel := context.WithTimeout(reconcileContext, 2*time.Second)
 		defer cancel()
 		receipt, found, reconcileErr := c.waitForSentByClientID(
 			reconcileContext, threadID, clientUserMessageID, text,
