@@ -388,12 +388,12 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
     savedStatus.textContent = "Loading objectives…";
     let failed = false;
     try {
-      for (const row of previous.goals) {
-        if (savedEntries.get(row.id).value !== null) continue;
-        const selection = {scope: previous.scope, id: row.id, field: "objective"};
+      for (const [id, entry] of savedEntries) {
+        if (entry.value !== null) continue;
+        const selection = {scope: previous.scope, id, field: "objective"};
         let value;
         try {
-          if (confirmedObjective?.scope === selection.scope && confirmedObjective.id === row.id) value = confirmedObjective.value;
+          if (confirmedObjective?.scope === selection.scope && confirmedObjective.id === id) value = confirmedObjective.value;
           else {
             const result = await directory.goalField({...selection, signal});
             if (result?.scope !== selection.scope || result.id !== selection.id || result.field !== selection.field ||
@@ -418,7 +418,7 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
           continue;
         }
         if (signal.aborted || page !== previous || !savedGoals.open || !available() || !fieldAllowed()) return;
-        setSavedName(row.id, value);
+        setSavedName(id, value);
       }
       savedStatus.textContent = failed ? "Couldn’t load all objectives." : "";
     } finally {
@@ -431,14 +431,6 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
     page = result;
     continuation = cursor !== undefined;
     const rows = result?.goals ?? [];
-    if (savedRows) savedRows.replaceChildren(...rows.map(row => {
-      const entry = element("li"), select = button("Saved goal");
-      select.classList.add("goal-text");
-      select.addEventListener("click", () => selectSavedGoal(row));
-      entry.append(select, element("span", ` · ${directoryStatuses[row.status]}`));
-      savedEntries.set(row.id, {select, value: null});
-      return entry;
-    }));
     if (!selectedDetails) details.replaceChildren(...rows.map(row => {
       const pair = element("div"), id = element("dt", row.id);
       id.className = "goal-text";
@@ -461,9 +453,23 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
     } else if (selectedDetails) {
       const desired = staleGoalID || preferredID;
       const unfinished = rows.filter(unfinishedGoal);
+      const active = unfinished.filter(row => row.status === "active");
+      const current = active.length === 1 ? active[0] : unfinished.length === 1 ? unfinished[0] : null;
       selectedID = rows.some(row => row.id === desired) ? desired :
-        !staleGoalID && !continuation && result?.next == null && unfinished.length === 1 ? unfinished[0].id : "";
+        !staleGoalID && !continuation && result?.next == null ? current?.id ?? "" : "";
       if (selectedID === staleGoalID) staleGoalID = "";
+      const candidates = active.length ? active : unfinished;
+      const ambiguous = !selectedID && !staleGoalID && candidates.length > 1;
+      const listed = ambiguous ? [...candidates, ...rows.filter(row => !candidates.includes(row))] : rows;
+      savedRows.replaceChildren(...listed.map(row => {
+        const entry = element("li"), select = button("Saved goal");
+        select.classList.add("goal-text");
+        select.addEventListener("click", () => selectSavedGoal(row));
+        entry.append(select, element("span", ` · ${directoryStatuses[row.status]}`));
+        savedEntries.set(row.id, {select, value: null});
+        return entry;
+      }));
+      if (ambiguous && !continuation) savedGoals.open = true;
     }
     if (field) field.value = "objective";
     clearValue();
@@ -559,7 +565,7 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
         loadedPage = true;
         const notice = typeof message === "function" ? message(result) : message;
         feedback(notice || (cursor === undefined && !result.goals.length ? "No goal set" :
-          selectedDetails && !chosen() && !staleGoalID ? "Choose a saved goal." : ""));
+          selectedDetails && !chosen() && !staleGoalID && !savedGoals.open ? "Choose a saved goal." : ""));
         dialog.scrollTop = 0;
       }
     } catch (error) {
