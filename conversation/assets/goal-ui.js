@@ -433,7 +433,11 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
         } catch (error) {
           if (signal.aborted || page !== previous || !available() || !fieldAllowed()) return;
           if (error.status === 404 && error.code === "conversation_scope_retired") { invalidate(); return; }
-          if (error.status === 403) { retireField(); savedStatus.textContent = "Couldn’t load the objectives."; return; }
+          if (error.status === 401 || error.status === 403) {
+            retireField();
+            savedStatus.textContent = "Couldn’t load the objectives.";
+            return;
+          }
           if (error.code === "goal_stale" || error.code === "goal_missing") {
             clearSavedNames();
             reloadNeeded = true;
@@ -599,7 +603,7 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
       if (!available()) { close(); return; }
       if (error.status === 404 && error.code === "conversation_scope_retired") { invalidate(); return; }
       if (selection && !fieldAllowed()) { controls(); return; }
-      if (selection && error.status === 403) {
+      if (selection && (error.status === 401 || error.status === 403)) {
         retireField(selectedObjective ? "Couldn’t load the objective." : "Couldn’t load the goal field.");
         controls();
       } else if (selectedObjective && error.code !== "goal_stale" && error.code !== "goal_missing") {
