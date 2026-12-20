@@ -47,6 +47,16 @@ function goalAccounting(row) {
     elapsed === null ? "Active time unknown" : elapsed === 1n ? "Active for 1 second" : `Active for ${elapsed.toLocaleString()} seconds`,
   ];
 }
+function renderGoalDetails(get, goal) {
+  get("details").hidden = !goal;
+  get("state").textContent = goal?.status ?? "";
+  get("tokens").textContent = !goal ? "" : goal.tokensUsed == null ? "Token usage unknown" :
+    `${goal.tokensUsed.toLocaleString()} tokens used`;
+  get("budget").textContent = goal?.budgetUnknown ? "Token budget unknown" :
+    goal?.tokenBudget == null ? "No goal token budget" : `${goal.tokenBudget.toLocaleString()} tokens`;
+  get("time").textContent = !goal ? "" : goal.seconds == null ? "Active time unknown" : `${goal.seconds.toLocaleString()} seconds`;
+}
+
 const directoryFields = {objective: "Objective", blocker: "Blocker", wait_for: "Waiting for"};
 
 function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
@@ -95,7 +105,7 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
   }
   const fieldSupported = typeof directory.goalField === "function" && typeof directory.canReadField === "function";
   const fields = fieldSupported || writing || selectedDetails ? element("div") : null;
-  const goal = fields && element("select");
+  const goal = fields && !selectedDetails ? element("select") : null;
   const field = fieldSupported ? element("select") : null;
   const showField = fieldSupported ? button("Show field") : null;
   const label = (name, control) => {
@@ -104,22 +114,45 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
     return node;
   };
   const fieldLabel = fieldSupported && label("Field", field);
-  const goalLabel = fields && label("Goal", goal);
+  const goalLabel = goal && label("Goal", goal);
+  const savedGoals = selectedDetails ? element("details") : null;
+  const savedRows = selectedDetails && element("ul");
+  const savedStatus = selectedDetails && element("p");
+  const fieldTools = selectedDetails && fieldSupported && element("details");
+  if (savedGoals) {
+    savedStatus.setAttribute("role", "status");
+    savedGoals.append(element("summary", "Saved goals"), savedStatus, savedRows, next);
+    details.after(savedGoals);
+  }
   if (fields) {
     fields.className = "stack";
-    fields.append(goalLabel);
+    if (goalLabel) fields.append(goalLabel);
     if (fieldSupported) {
       field.append(...Object.entries(directoryFields).map(([id, name]) => option(id, name)));
       value.tabIndex = 0;
       fields.append(fieldLabel, showField, value);
     }
-    details.after(fields);
+    if (fieldTools) {
+      fieldTools.append(element("summary", "Goal fields"), fields);
+      savedGoals.after(fieldTools);
+    } else (savedGoals || details).after(fields);
   }
 
+  const relations = new Map();
+  if (selectedDetails) {
+    for (const [name, label] of [["parent", "Parent goal"], ["replacedBy", "Replaced by"]]) {
+      const pair = element("div"), description = element("dd");
+      pair.append(element("dt", label), description);
+      details.append(pair);
+      relations.set(name, {pair, description});
+    }
+  }
   let page = null, pending = null, retired = false, reloadNeeded = false;
   let fieldRetired = false, fieldFeedback = false, showingEditObjective = false;
   let editing = null, preferredID = "", changing = null, writeRetired = false, editRetired = false;
   let confirmedObjective = null, objectiveReload = false, staleGoalID = "";
+  const named = new Map();
+  let selectedID = "", browsing = null, continuation = false;
   const available = () => !retired && !document.hidden && isCurrent();
   const feedback = (text, forField = false) => {
     fieldFeedback = forField;
@@ -153,6 +186,7 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
     fieldLabel.hidden = showField.hidden = true;
     if (!showingEditObjective) clearValue();
     confirmedObjective = null;
+    clearSavedNames();
     objectiveReload = false;
     showObjective();
     if (fieldFeedback || message) feedback(message, true);
@@ -163,7 +197,8 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
     retireField();
     return false;
   }
-  const chosen = () => page?.goals.find(row => row.id === goal?.value);
+  const selectionID = () => selectedDetails ? selectedID : goal?.value;
+  const chosen = () => page?.goals.find(row => row.id === selectionID());
   const canWrite = () => writing && !writeRetired && directory.canWrite() === true;
   const canEdit = () => !editRetired && typeof directory.readEditObjective === "function" && directory.canEditObjective?.() === true;
   function clearDraft() {
@@ -218,11 +253,19 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
   function controls() {
     const current = available();
     strip.hidden = !current;
-    const readField = fieldAllowed();
+    // A hidden tab or another seat suspends this view. The policy callback
+    // includes that scope check, so only call it for the current view.
+    const readField = current && fieldAllowed();
     if (fields) {
-      fields.hidden = !current || !(writing || readField || selectedDetails && page?.goals.length > 1) || !page?.goals.length;
-      goalLabel.hidden = selectedDetails && page?.goals.length < 2 && Boolean(chosen());
-      goal.disabled = Boolean(changing || pending && !pending.selection || editing?.scope);
+      fields.hidden = !current || (selectedDetails ? !chosen() || !readField :
+        !(writing || readField) || !page?.goals.length);
+      if (fieldTools) fieldTools.hidden = fields.hidden;
+      if (goal) goal.disabled = Boolean(changing || pending && !pending.selection || editing?.scope);
+    }
+    if (savedGoals) {
+      savedGoals.hidden = !current || !page?.goals.length ||
+        Boolean(chosen() && page.goals.length === 1 && page.next == null && !continuation);
+      savedRows.inert = Boolean(changing || pending && !pending.selection || editing?.scope);
     }
     if (fieldSupported) {
       fieldLabel.hidden = showField.hidden = !readField;
@@ -231,10 +274,12 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
       showField.setAttribute("aria-disabled", String(Boolean(pending || changing)));
     }
     if (writing) {
-      checkWriteAccess();
+      if (current) checkWriteAccess();
       const row = chosen(), writable = current && canWrite() && !reloadNeeded, busy = Boolean(pending || changing);
       const addressed = editing?.action === "edit" && editing.id === row?.id;
-      set.hidden = !writable || Boolean(editing && (editing.scope || editing.unknown || editing.action !== "create"));
+      set.hidden = !writable || selectedDetails && page &&
+        (page.next != null || continuation || page.goals.some(unfinishedGoal)) ||
+        Boolean(editing && (editing.scope || editing.unknown || editing.action !== "create"));
       set.disabled = !page || busy;
       edit.hidden = !writable || !directoryActionAvailable("edit", row) || !canEdit() ||
         Boolean(editing && (editing.scope || editing.unknown || !addressed));
@@ -269,34 +314,112 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
   function showSelectedDetails() {
     if (!selectedDetails) return;
     const row = chosen();
-    const property = (name, text) => {
-      const pair = element("div");
-      pair.append(element("dt", name), element("dd", text));
-      return pair;
-    };
-    details.replaceChildren();
-    details.hidden = !row;
-    showObjective();
-    if (!row) return;
-    details.append(property("Status", row.locked ? `${directoryStatuses[row.status]} · Locked` : directoryStatuses[row.status]));
-    if (directory.accounting === true) {
-      const [budgetText, tokens, elapsed] = goalAccounting(row);
-      details.append(property("Token usage", tokens), property("Token budget", budgetText), property("Time spent", elapsed));
+    const account = directory.accounting === true ? row?.accounting : null;
+    renderGoalDetails(get, row && {
+      status: row.locked ? `${directoryStatuses[row.status]} · Locked` : directoryStatuses[row.status],
+      tokensUsed: account?.tokensUsed == null ? null : BigInt(account.tokensUsed),
+      tokenBudget: account?.tokenBudget == null ? null : BigInt(account.tokenBudget),
+      budgetUnknown: !account,
+      seconds: account?.activeMs == null ? null : BigInt(account.activeMs) / 1000n,
+    });
+    for (const [name, {pair, description}] of relations) {
+      const linked = row?.[name];
+      pair.hidden = !linked;
+      description.textContent = linked ? named.get(linked) ?? "Saved goal" : "";
     }
-    const name = id => {
-      const index = page.goals.findIndex(goal => goal.id === id);
-      return index < 0 ? "Another goal" : `Goal ${index + 1}`;
-    };
-    if (row.parent !== null) details.append(property("Parent goal", name(row.parent)));
-    if (row.replacedBy !== null) details.append(property("Replaced by", name(row.replacedBy)));
+    showObjective();
   }
   function readSelectedObjective() {
     const row = chosen();
-    if (!selectedDetails || !row || !fieldAllowed()) return;
+    if (!selectedDetails || !row) return;
+    if (!fieldAllowed()) { feedback("Couldn’t load the objective.", true); return; }
     void read({selection: {scope: page.scope, id: row.id, field: "objective"}, preview: true});
   }
-  function showPage(result) {
+  function unfinishedGoal(row) {
+    return !["completed", "cancelled", "replaced"].includes(row.status);
+  }
+  function clearSavedNames() {
+    browsing?.abort();
+    browsing = null;
+    named.clear();
+    if (savedRows) savedRows.replaceChildren();
+    if (savedStatus) savedStatus.textContent = "";
+    for (const [name, {description}] of relations) {
+      description.textContent = chosen()?.[name] ? "Saved goal" : "";
+    }
+  }
+  function selectNamedGoal(row, value) {
+    if (!page?.goals.includes(row) || !available() || !fieldAllowed() ||
+        changing || pending && !pending.selection || editing?.scope) return;
+    pending?.controller.abort();
+    pending = null;
+    selectedID = preferredID = row.id;
+    staleGoalID = "";
+    confirmedObjective = {scope: page.scope, id: row.id, value};
+    objectiveReload = false;
+    clearValue();
+    showSelectedDetails();
+    feedback("");
+    savedGoals.open = false;
+    title.focus({preventScroll: true});
+    controls();
+  }
+  async function readSavedNames() {
+    if (!savedGoals.open || savedGoals.hidden || browsing || pending || changing || !page || !available()) return;
+    if (!fieldAllowed()) { savedStatus.textContent = "Couldn’t load the objectives."; return; }
+    const previous = page, controller = new AbortController();
+    const {signal} = controller;
+    browsing = controller;
+    savedStatus.textContent = "Loading objectives…";
+    let failed = false;
+    try {
+      for (const row of previous.goals) {
+        if (named.has(row.id)) continue;
+        const selection = {scope: previous.scope, id: row.id, field: "objective"};
+        let value;
+        try {
+          if (confirmedObjective?.scope === selection.scope && confirmedObjective.id === row.id) value = confirmedObjective.value;
+          else {
+            const result = await directory.goalField({...selection, signal});
+            if (result?.scope !== selection.scope || result.id !== selection.id || result.field !== selection.field ||
+                typeof result.value !== "string" || !result.value.length) throw new Error();
+            value = result.value;
+          }
+        } catch (error) {
+          if (signal.aborted || page !== previous || !available() || !fieldAllowed()) return;
+          if (error.status === 403) { retireField(); savedStatus.textContent = "Couldn’t load the objectives."; return; }
+          if (error.code === "goal_stale" || error.code === "goal_missing") {
+            clearSavedNames();
+            savedGoals.open = false;
+            reloadNeeded = true;
+            confirmedObjective = null;
+            showObjective();
+            feedback("The goal list changed.");
+            controls();
+            return;
+          }
+          failed = true;
+          continue;
+        }
+        if (signal.aborted || page !== previous || !savedGoals.open || !available() || !fieldAllowed()) return;
+        const entry = element("li");
+        const select = button(value);
+        select.classList.add("goal-text");
+        select.addEventListener("click", () => selectNamedGoal(row, value));
+        const status = element("span", ` · ${directoryStatuses[row.status]}`);
+        entry.append(select, status);
+        named.set(row.id, value);
+        savedRows.append(entry);
+      }
+      savedStatus.textContent = failed ? "Couldn’t load all objectives." : "";
+    } finally {
+      if (browsing === controller) browsing = null;
+    }
+  }
+  function showPage(result, cursor) {
+    clearSavedNames();
     page = result;
+    continuation = cursor !== undefined;
     const rows = result?.goals ?? [];
     if (!selectedDetails) details.replaceChildren(...rows.map(row => {
       const pair = element("div"), id = element("dt", row.id);
@@ -310,16 +433,21 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
       return pair;
     }));
     details.hidden = rows.length === 0;
-    if (fields) {
-      goal.replaceChildren(...rows.map((row, i) => option(row.id, selectedDetails ?
-        `Goal ${i + 1} · ${directoryStatuses[row.status]}` : row.id)));
+    if (goal) {
+      goal.replaceChildren(...rows.map(row => option(row.id, row.id)));
       if (staleGoalID) {
         // A fresh directory can contain a different goal in the same position.
         goal.value = staleGoalID;
         if (goal.value === staleGoalID) staleGoalID = "";
       } else if (rows.some(row => row.id === preferredID)) goal.value = preferredID;
-      if (field) field.value = "objective";
+    } else if (selectedDetails) {
+      const desired = staleGoalID || preferredID;
+      const unfinished = rows.filter(unfinishedGoal);
+      selectedID = rows.some(row => row.id === desired) ? desired :
+        !staleGoalID && !continuation && result?.next == null && unfinished.length === 1 ? unfinished[0].id : "";
+      if (selectedID === staleGoalID) staleGoalID = "";
     }
+    if (field) field.value = "objective";
     clearValue();
     showSelectedDetails();
   }
@@ -330,6 +458,8 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
     changing = null;
     clearDraft();
     preferredID = staleGoalID = "";
+    if (savedGoals) savedGoals.open = false;
+    if (fieldTools) fieldTools.open = false;
     confirmedObjective = null;
     reloadNeeded = objectiveReload = false;
     showPage(null);
@@ -357,6 +487,7 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
     if (!dialog.open || !available() || pending || changing) return;
     if (selection && reloadNeeded) return;
     if (selection && !fieldAllowed()) { controls(); return; }
+    if (!selection && browsing) { browsing.abort(); browsing = null; }
     const previous = page, controller = new AbortController(), request = {controller, selection, preview};
     const {signal} = controller;
     const selectedObjective = selectedDetails && selection?.field === "objective";
@@ -369,7 +500,7 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
     controls();
     if (signal.aborted) return;
     const current = () => pending === request && dialog.open && page === previous && !signal.aborted &&
-      (!selection || goal.value === selection.id && (preview || field.value === selection.field));
+      (!selection || selectionID() === selection.id && (preview || field.value === selection.field));
     const unavailable = error => error.status === 503 && error.code === "goal_unavailable";
     let loadedPage = false;
     try {
@@ -405,10 +536,11 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
         if (cursor !== undefined && (result.scope !== previous.scope || result.next === cursor)) {
           throw Object.assign(new Error(), {code: "goal_stale"});
         }
-        showPage(result);
+        showPage(result, cursor);
         loadedPage = true;
         const notice = typeof message === "function" ? message(result) : message;
-        feedback(notice || (cursor === undefined && !result.goals.length ? "No goal set" : ""));
+        feedback(notice || (cursor === undefined && !result.goals.length ? "No goal set" :
+          selectedDetails && !chosen() && !staleGoalID ? "Choose a saved goal." : ""));
         dialog.scrollTop = 0;
       }
     } catch (error) {
@@ -446,6 +578,7 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
         pending = null;
         controls();
         if (loadedPage) readSelectedObjective();
+        if (savedGoals && (loadedPage || selectedObjective)) void readSavedNames();
       }
     }
   }
@@ -535,7 +668,7 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
       const result = await directory.mutateGoalDirectory(change, {signal});
       if (!current()) return;
       if (typeof result?.scope !== "string" || typeof result.id !== "string" || change.id && result.id !== change.id) throw new Error();
-      preferredID = result.id;
+      preferredID = selectedDetails && action === "clear" ? "" : result.id;
       clearDraft();
       refresh = true;
       if (action === "resume") {
@@ -579,7 +712,7 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
 
   if (writing) {
     set.addEventListener("click", () => {
-      if (!page || !available() || !canWrite() || pending || changing || reloadNeeded ||
+      if (set.hidden || !page || !available() || !canWrite() || pending || changing || reloadNeeded ||
           editing && (editing.scope || editing.unknown || editing.action !== "create")) return;
       feedback("");
       openDraft("create");
@@ -620,7 +753,7 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
     const selectionChanged = goalChanged => {
       if (changing || pending && !pending.selection) return;
       if (!goalChanged && pending?.preview) return;
-      preferredID = goal.value;
+      preferredID = selectionID();
       pending?.controller.abort();
       pending = null;
       clearValue();
@@ -634,14 +767,18 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
       controls();
       if (goalChanged) readSelectedObjective();
     };
-    goal.addEventListener("change", () => selectionChanged(true));
+    goal?.addEventListener("change", () => selectionChanged(true));
     field?.addEventListener("change", () => selectionChanged(false));
     showField?.addEventListener("click", () => {
-      if (page?.goals.some(row => row.id === goal.value) && Object.hasOwn(directoryFields, field.value)) {
-        void read({selection: {scope: page.scope, id: goal.value, field: field.value}});
+      if (chosen() && Object.hasOwn(directoryFields, field.value)) {
+        void read({selection: {scope: page.scope, id: selectionID(), field: field.value}});
       }
     });
   }
+  savedGoals?.addEventListener("toggle", () => {
+    if (savedGoals.open) void readSavedNames();
+    else { browsing?.abort(); browsing = null; }
+  });
   closeButton.addEventListener("click", close);
   dialog.addEventListener("cancel", event => { if (changing) event.preventDefault(); else clear(); });
   dialog.addEventListener("close", () => {
@@ -686,11 +823,7 @@ export function mountGoalView({document, isCurrent, directory, canWrite = () => 
     strip.title = reloadRequired ? get("summary").textContent : error || goal?.objective || "";
     if (get("warning")) get("warning").hidden = !error || !goal;
     get("objective").textContent = goal?.objective || "";
-    get("details").hidden = !goal;
-    get("state").textContent = goal ? statusLabels[goal.status] : "";
-    get("tokens").textContent = goal ? `${goal.tokensUsed.toLocaleString()} tokens used` : "";
-    get("budget").textContent = goal?.tokenBudget == null ? "No goal token budget" : `${goal.tokenBudget.toLocaleString()} tokens`;
-    get("time").textContent = goal ? `${Math.floor(goal.timeUsedSeconds).toLocaleString()} seconds` : "";
+    renderGoalDetails(get, goal && {...goal, status: statusLabels[goal.status], seconds: Math.floor(goal.timeUsedSeconds)});
     get("status").textContent = notice || error;
     get("status").hidden = !notice && !error;
     for (const action of ["edit", "pause", "resume", "clear"]) {
