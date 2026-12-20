@@ -1000,10 +1000,9 @@ class MemoryStorage {
       }});
       const find = text => root.descendants().find(node => node.textContent === text);
       const saved = find("Saved goals").parentElement;
-      const toggle = open => { saved.open = open; saved.listeners.get("toggle")(); };
       get("strip").click();
       await tick();
-      assert.equal(saved.open, true, "multiple current goals display their verified names on entry");
+      assert.equal(saved.hidden, false, "multiple current goals display their verified names on entry");
       const unnamed = find("Saved goal");
       assert.equal(unnamed?.name, "button", "the failed optional read retains the verified choice");
       assert.equal(find("Another objective")?.name, "button");
@@ -1025,9 +1024,9 @@ class MemoryStorage {
       assert.equal(get("draft").value, "Full editing objective");
       get("edit-cancel").click();
       wordAvailable = true;
-      toggle(true);
+      find("Reload goals").click();
       await tick();
-      assert.equal(find("Recovered objective"), unnamed, "late text updates the original choice");
+      assert.equal(get("objective").textContent, "Recovered objective", "late text updates the selected goal");
       mayRead = false;
       view.refreshAccess();
       assert.equal(unnamed.textContent, "Saved goal");

@@ -38,6 +38,46 @@
 .codex-settings-dialog { max-width: min(32rem, calc(100vw - 2rem)); max-height: calc(100dvh - 2rem); overflow: auto; }
 .codex-settings-dialog form { display: grid; gap: .75rem; }
 .codex-settings-dialog p { overflow-wrap: anywhere; }
+#goal-dialog.codex-goal-directory { padding: 1rem; }
+.codex-goal-directory > h2 { margin: 0 0 .65rem; font-size: 1.25rem; }
+.codex-goal-directory > p { margin: .5rem 0; }
+.codex-goal-directory #goal-details { margin: .5rem 0; }
+.codex-goal-directory #goal-details > div { gap: .25rem .75rem; padding: .4rem 0; }
+.codex-goal-directory .dialog-actions {
+  gap: .45rem;
+  margin-top: .5rem;
+}
+.codex-goal-directory .dialog-actions:not(.codex-selected-goal-actions) {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  background: var(--panel, Canvas);
+}
+.codex-goal-directory .dialog-actions button, .codex-goal-field-actions > button, .codex-saved-goals > button {
+  padding: .45rem .7rem;
+}
+.codex-goal-field-actions { display: flex; flex-wrap: wrap; gap: .45rem; }
+.codex-goal-field p { margin: .5rem 0; }
+.codex-saved-goals h3 { margin: .65rem 0 .25rem; font-size: 1rem; }
+.codex-saved-goals p:not(:empty) { margin: .25rem 0; }
+.codex-saved-goals p:empty { display: none; }
+.codex-saved-goals ul { margin: 0 0 .35rem; padding: 0; list-style: none; }
+.codex-saved-goals li:not([hidden]) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: .5rem;
+  align-items: baseline;
+  padding: .3rem 0;
+  border-bottom: 1px solid var(--line, color-mix(in srgb, currentColor 20%, transparent));
+}
+.codex-saved-goals li .goal-text {
+  border: 0;
+  padding: .25rem .25rem .25rem 0;
+  text-align: start;
+  text-decoration: underline;
+  text-underline-offset: .15em;
+}
+.codex-saved-goals li .goal-text:hover { background: color-mix(in srgb, currentColor 8%, transparent); }
 .codex-conversation-transcript {
   display: grid;
   gap: 0.75rem;
