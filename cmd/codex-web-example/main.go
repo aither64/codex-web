@@ -25,12 +25,12 @@ var page = template.Must(template.New("page").Parse(`<!doctype html>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Codex conversation</title>
-  <link rel="stylesheet" href="/codex/assets/conversation.css">
+  <link rel="stylesheet" href="/codex/assets/conversation.css?v=14">
 </head>
 <body>
   <main id="conversation"></main>
   <script type="module">
-    import {mountConversation} from "/codex/assets/conversation.js?v=29";
+    import {mountConversation} from "/codex/assets/conversation.js?v=30";
     mountConversation(document.querySelector("#conversation"), {
 	  id: "current",
     });
