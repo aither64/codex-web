@@ -16,6 +16,7 @@ export {mountRetryActivity, retryActivityPresentation} from "./retry_activity.js
 import {createAsyncQuestions, bindQuestionAnswerKeyboard} from "./questions.js?v=4";
 export {createAsyncQuestions, asyncQuestionReply, bindQuestionAnswerKeyboard} from "./questions.js?v=4";
 export {refreshPolicy, createRefreshNotice} from "./refresh.js?v=1";
+import {newGoalDirectoryReadDeadline} from "./goal-ui.js?v=9";
 
 const defaultLabels = {
   send: "Send",
@@ -353,8 +354,10 @@ export function createConversationClient(options) {
     const directoryMutation = operation === "goal?view=directory" && init.method === "POST";
     const deadline = reading || directoryMutation ? new AbortController() : null;
     const goalRead = reading && (operation === "goal" || operation.startsWith("goal?"));
+    const directoryRead = goalRead && operation.startsWith("goal?view=directory");
     const deadlineMs = goalRead ? Math.min(refreshPolicy.readDeadlineMs, refreshPolicy.transcriptDeadlineMs / 2) : 35_000;
-    const timer = deadline ? setTimeout(() => deadline.abort(new Error("Conversation request timed out")), deadlineMs) : null;
+    const timer = deadline ? setTimeout(() => deadline.abort(directoryRead ?
+      newGoalDirectoryReadDeadline() : new Error("Conversation request timed out")), deadlineMs) : null;
     const signals = [options.signal, init.signal, deadline?.signal].filter(Boolean);
     const signal = signals.length ? AbortSignal.any(signals) : undefined;
     let abortListener;

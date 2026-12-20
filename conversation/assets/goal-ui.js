@@ -19,6 +19,13 @@ const directoryStatuses = {...statusLabels, completed: statusLabels.complete, ca
 const resumableGoals = new Set(["paused", "blocked", "usage_limited", "budget_limited"]);
 const goalChangeConflict = "The goal changed. Review the current goal and your draft before trying again.";
 const goalChangeUnknown = "Could not confirm the change. Review the current goal before trying again.";
+const goalDirectoryReadDeadlines = new WeakSet();
+
+export function newGoalDirectoryReadDeadline() {
+  const error = new Error("Conversation request timed out");
+  goalDirectoryReadDeadlines.add(error);
+  return error;
+}
 
 function directoryActionAvailable(action, row) {
   if (!row) return false;
@@ -593,7 +600,8 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
     const current = () => pending === request && dialog.open && page === previous && !signal.aborted &&
       (!selection || selectionID() === selection.id &&
         (preview || selectedDetails || field.value === selection.field));
-    const unavailable = error => error.status === 503 && error.code === "goal_unavailable";
+    const unavailable = error => goalDirectoryReadDeadlines.has(error) ||
+      error.status === 503 && error.code === "goal_unavailable";
     let loadedPage = false, refresh = false;
     try {
       let result;
@@ -609,7 +617,7 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
         try {
           result = await directory.goalPage(options);
         } catch (error) {
-          if (!selectedDetails || !editing || !(recovery || initial) || !unavailable(error) ||
+          if (!selectedDetails || !(recovery || initial) || !unavailable(error) ||
               !current() || !available()) throw error;
           result = await directory.goalPage(options);
         }
