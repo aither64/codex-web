@@ -787,7 +787,11 @@ class MemoryStorage {
         createElement: name => new GoalElement(name),
       });
       class GoalElement extends FakeElement {
-        constructor(name) { super(name); this.style = {}; }
+        constructor(name) {
+          super(name);
+          this.style = {};
+          this.classList = {add: name => { this.className = [this.className, name].filter(Boolean).join(" "); }};
+        }
         before(...nodes) { for (const node of nodes) this.parentElement.insertBefore(node, this); }
         after(node) { this.parentElement.insertBefore(node, this.parentElement.children[this.parentElement.children.indexOf(this) + 1]); }
         contains(node) { return this.descendants().includes(node); }
@@ -967,6 +971,72 @@ class MemoryStorage {
     assert.equal(get("objective").textContent, "Ordinary goal");
     assert.equal(get("state").textContent, "Paused");
     assert.equal(get("budget").textContent, "No goal token budget");
+
+    // A verified directory row can be paused while its objective is unavailable.
+    {
+      const {document, root, get} = createGoalControls();
+      const changes = [], editReads = [];
+      let wordAvailable = false, mayRead = true, editProof = otherID;
+      let scope = "pause_scope";
+      const rows = [directoryRows[0], directoryRows[1]].map(row => ({...row, status: "active", locked: false}));
+      const goalField = async ({scope, id: goalID, field}) => {
+        if (goalID === id && !wordAvailable) throw Object.assign(new Error(), {status: 503, code: "goal_unavailable"});
+        return {scope, id: goalID, field, value: goalID === id ? "Recovered objective" : "Another objective"};
+      };
+      const view = mountGoalView({document, isCurrent: () => true, directory: {
+        selectedDetails: true, goalPage: async () => ({scope, goals: rows, next: null}),
+        goalField, canReadField: () => mayRead,
+        readEditObjective: async ({scope, id, field}) => {
+          editReads.push({scope, id, field});
+          return {scope, id: editProof, field, value: "Full editing objective"};
+        },
+        canEditObjective: () => true, canWrite: () => true,
+        mutateGoalDirectory: async change => {
+          changes.push(change);
+          scope = "pause_saved";
+          rows[0] = {...rows[0], status: "paused"};
+          return {scope, id: change.id};
+        },
+      }});
+      const find = text => root.descendants().find(node => node.textContent === text);
+      const saved = find("Saved goals").parentElement;
+      const toggle = open => { saved.open = open; saved.listeners.get("toggle")(); };
+      get("strip").click();
+      await tick();
+      toggle(true);
+      await tick();
+      const unnamed = find("Saved goal");
+      assert.equal(unnamed?.name, "button", "the failed optional read retains the verified choice");
+      assert.equal(find("Another objective")?.name, "button");
+      assert(!root.descendants().some(node => node.textContent === id || node.textContent === otherID));
+      unnamed.click();
+      await tick();
+      assert.equal(get("state").textContent, "Active");
+      assert.equal(get("objective").hidden, true);
+      assert.equal(get("pause").hidden, false);
+      assert.equal(get("pause").disabled, false);
+      get("edit").click();
+      await tick();
+      assert.deepEqual(editReads, [{scope, id, field: "objective"}]);
+      assert.equal(get("edit-form").hidden, true, "Edit still rejects the wrong goal proof");
+      editProof = id;
+      get("edit").click();
+      await tick();
+      assert.equal(get("draft").value, "Full editing objective");
+      get("edit-cancel").click();
+      wordAvailable = true;
+      toggle(true);
+      await tick();
+      assert.equal(find("Recovered objective"), unnamed, "late text updates the original choice");
+      mayRead = false;
+      view.refreshAccess();
+      assert.equal(unnamed.textContent, "Saved goal");
+      assert.equal(get("pause").disabled, false);
+      get("pause").click();
+      await tick();
+      assert.deepEqual(changes, [{scope: "pause_scope", action: "pause", id}]);
+      assert.equal(get("state").textContent, "Paused");
+    }
 
     // Mutation authority does not imply access to a goal field.
     {
