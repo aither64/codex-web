@@ -184,7 +184,8 @@ async function uploadComposer(t, options = {}) {
   const {mountUploads} = await modules;
   const mount = async () => {
     root = new Element();
-    upload = mountUploads(root, {client, storage, pasteTarget: root, storageKey, onChange: (value) => changes.push(value)});
+    upload = mountUploads(root, {client, storage, pasteTarget: root, storageKey,
+      metadataActive: options.metadataActive, onChange: (value) => changes.push(value)});
     await upload.initialized;
   };
   await mount();
@@ -198,6 +199,9 @@ async function uploadComposer(t, options = {}) {
   return {
     client, calls, files, changes, card, click, cards, storage,
     refresh: () => upload.refresh(),
+    setMetadataActive: (value) => upload.setMetadataActive(value),
+    toggle: () => root.children[0].children[0],
+    retryStatus: () => root.children.find((child) => child.textContent === 'Retry file status'),
     page: globalThis.document, events,
     summary: () => root.children.find((child) => child.className === 'codex-upload-summary'),
     notice: () => root.children.find((child) => child.className === 'codex-upload-notice'),
@@ -732,6 +736,72 @@ test('automatic metadata backoff retries only reads and restores readiness', asy
   t.mock.timers.tick(1); await new Promise(resolve=>setImmediate(resolve));
   assert.equal(reads,2); assert.equal(composer.ready(),true);
   assert.deepEqual(composer.calls,{create:[],remove:[],append:[]});
+});
+
+test('locked attachment status retries silently for empty and staged drafts', async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  let reply, reads = 0;
+  const {createUploadClient} = await modules;
+  const transport = createUploadClient('/files', {fetch: async () => { reads++; return reply; }});
+  reply = {status:423, ok:false, json:async () => ({error:'File is unavailable'})};
+  const composer = await uploadComposer(t, {client:{list:transport.list}});
+  const quiet = count => {
+    assert.equal(composer.count(), count);
+    assert.equal(composer.cards().length, count);
+    assert.equal(composer.notice().hidden, true);
+    assert.equal(composer.retryStatus().hidden, true);
+    assert.equal(composer.toggle().attributes.get('aria-busy'), 'true');
+  };
+  quiet(0);
+  assert.equal(composer.toggle().disabled, true);
+  const listed = {id, clientId:id, name:'staged.txt', size:1, state:'ready', creation:'created'};
+  const available = {status:200, ok:true, json:async () => ({limits, files:[listed]})};
+  const busy = reply;
+  reply = available;
+  t.mock.timers.tick(2000); await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reads, 2);
+  assert.equal(composer.count(), 0, 'a server-listed file does not create a selection');
+  assert.equal(composer.toggle().disabled, false);
+  composer.storage.setItem('draft', JSON.stringify([listed]));
+  reply = busy; await composer.reload();
+  quiet(1);
+  assert.deepEqual(composer.saved(), [listed]);
+  // A genuine denial must still be visible and allow the same manual retry.
+  reply = {status:404, ok:false, json:async () => ({error:'File is unavailable'})};
+  t.mock.timers.tick(2000); await new Promise(resolve => setImmediate(resolve));
+  assert.equal(composer.notice().textContent, 'File is unavailable');
+  assert.equal(composer.retryStatus().hidden, false);
+  reply = available;
+  composer.retryStatus().dispatchEvent(new Event('click')); await composer.refresh();
+  assert.deepEqual(composer.ids(), [id]);
+  assert.deepEqual(composer.calls, {create:[], remove:[], append:[]});
+});
+
+test('inactive composer postpones metadata and ignores a retired response', async t => {
+  const reads = [];
+  let initialized = false;
+  const composer = await uploadComposer(t, {metadataActive:false,
+    client:{list:({signal}) => {
+      if (!initialized) { reads.push({signal}); return {limits, files:[]}; }
+      return new Promise(resolve => reads.push({signal, resolve}));
+    }}});
+  assert.equal(reads.length, 0);
+  initialized = true;
+  composer.setMetadataActive(true);
+  await new Promise(resolve => setImmediate(resolve));
+  const old = composer.refresh();
+  composer.setMetadataActive(false);
+  assert.equal(reads[0].signal.aborted, true);
+  composer.setMetadataActive(true);
+  await new Promise(resolve => setImmediate(resolve));
+  const current = composer.refresh();
+  reads[0].resolve({limits:null});
+  await old;
+  reads[1].resolve({limits, files:[]});
+  await current;
+  assert.equal(composer.notice().hidden, true);
+  assert.equal(composer.ready(), true);
+  assert.equal(reads.length, 2);
 });
 
 test('hung metadata reaches its deadline and releases the read for recovery', async t => {

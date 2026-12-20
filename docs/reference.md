@@ -1274,11 +1274,16 @@ ten-second deadline and preserve body-read cancellation; malformed successful
 JSON is an error. File writes retain their existing outcome and retry rules.
 
 `mountUploads()` loads metadata with one current read and capped retry backoff.
+An HTTP 423 from the collection GET keeps file status pending and retries the
+read on that backoff. Hosts should reserve that status for known contention on
+the current scope. It supplies no listing and leaves the selection intact.
 **Retry file status** retries a failed read. Hiding the document cancels only
 metadata reads and their retry timer; returning to a visible document or
-restoring the page starts a fresh read. The last selection and transfer receipts
-remain intact, and an older listing cannot undo a newer selection, removal or
-transfer result. A successful retry updates composer readiness without reloading,
+restoring the page starts a fresh read. Hosts with a tabbed composer can start
+with `metadataActive: false` and use `setMetadataActive(active)` to suspend and
+resume the metadata read as the composer is selected. The last selection and
+transfer receipts remain intact, and an older listing cannot undo a newer
+selection, removal or transfer result. A successful retry updates composer readiness without reloading,
 including when no files are selected. Draft-storage and configuration failures
 remain visible and do not trigger write retries. Metadata recovery never repeats
 upload creation, chunks, completion, deletion or message submission.

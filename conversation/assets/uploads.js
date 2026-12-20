@@ -224,9 +224,11 @@ export function mountUploads(root, options) {
   let stopped = false;
   let active = 0;
   let resumeEntry = null;
+  let selectionError = "";
   let persistenceError = "";
   let draftRevision = 0, metadataRead = null, metadataRetry = null, metadataDelay = 2000;
-  let metadataPaused = Boolean(globalThis.document?.hidden), metadataFatal = false, metadataFailed = false;
+  let metadataPaused = Boolean(globalThis.document?.hidden), metadataFatal = false;
+  let metadataActive = options.metadataActive !== false, metadataBusy = false, metadataError = "";
   const controllers = new Map();
   const controlsRoot = options.controlsRoot || root;
   const initiallyHidden = root.hidden;
@@ -312,7 +314,6 @@ export function mountUploads(root, options) {
       const value = JSON.stringify(next.map(({file, progress, running, removing, task, ...entry}) => entry));
       storage.setItem(key, value);
       if (storage.getItem(key) !== value) throw new Error("Browser storage could not retain the attachment draft");
-      if (notice.textContent === persistenceError) notice.textContent = "";
       persistenceError = "";
     } catch (error) { persistenceError = error.message; throw error; }
   };
@@ -340,9 +341,10 @@ export function mountUploads(root, options) {
   const render = () => {
     if (stopped) return;
     button.disabled = locked || !limits; attach.disabled = button.disabled;
+    button.setAttribute("aria-busy", String(metadataActive && !metadataPaused && (Boolean(metadataRead) || metadataBusy)));
     if (button.disabled) closeMenu();
-    if (persistenceError) notice.textContent = persistenceError;
-    retryMetadata.hidden = !metadataFailed || metadataFatal; retryMetadata.disabled = Boolean(metadataRead);
+    notice.textContent = persistenceError || metadataError || selectionError;
+    retryMetadata.hidden = !metadataError || metadataFatal; retryMetadata.disabled = Boolean(metadataRead);
     notice.hidden = !notice.textContent; list.hidden = entries.length === 0;
     summary.hidden = entries.length === 0;
     const total = entries.reduce((sum, entry) => sum + entry.size, 0);
@@ -446,23 +448,23 @@ export function mountUploads(root, options) {
   };
   const add = (files, pasted = false) => {
     if (locked || !limits) return;
-    notice.textContent = "";
+    selectionError = "";
     let total = entries.reduce((sum, entry) => sum + entry.size, 0);
     for (let file of files) {
       if (file.size > limits.fileBytes || entries.length >= limits.files || total + file.size > limits.promptBytes) {
-        notice.textContent = `${file.name} exceeds the file or prompt upload limit.`; continue;
+        selectionError = `${file.name} exceeds the file or prompt upload limit.`; continue;
       }
       const sourceName = file.name;
       if (pasted) {
         try { file = numberedFile(file); }
-        catch (error) { notice.textContent = error.message; continue; }
+        catch (error) { selectionError = error.message; continue; }
       }
       reservedNames.add(file.name);
       entries.push({clientId: crypto.randomUUID(), name: file.name, size: file.size, state: "uploading", creation: "new", file,
         ...(pasted ? {sourceName} : {})});
       total += file.size;
     }
-    try { save(); pump(); } catch (error) { notice.textContent = error.message; render(); }
+    try { save(); pump(); } catch (_) { render(); }
   };
   attach.addEventListener("click", () => { closeMenu(true); resumeEntry = null; picker.multiple = true; picker.click(); });
   picker.addEventListener("change", () => {
@@ -489,7 +491,7 @@ export function mountUploads(root, options) {
   };
   pasteTarget?.addEventListener("paste", paste);
   const refreshMetadata = () => {
-    if (stopped || metadataPaused || globalThis.document?.hidden || metadataFatal) return Promise.resolve();
+    if (stopped || !metadataActive || metadataPaused || globalThis.document?.hidden || metadataFatal) return Promise.resolve();
     if (metadataRead) return metadataRead.promise;
     clearTimeout(metadataRetry); metadataRetry = null;
     const cycle = {controller: new AbortController(), promise: null}, revision = draftRevision;
@@ -525,10 +527,13 @@ export function mountUploads(root, options) {
             }
           }
         }
-        save(); metadataFailed = false; metadataDelay = 2000; notice.textContent = "";
+        save(); metadataBusy = false; metadataError = ""; metadataDelay = 2000; selectionError = "";
       } catch (error) {
         if (!current()) return;
-        metadataFailed = true; notice.textContent = error.message;
+        // A locked collection has no file result to reconcile. Preserve the
+        // draft and retry this read through the normal metadata backoff.
+        metadataBusy = error.status === 423;
+        metadataError = metadataBusy ? "" : error.message;
         if (!persistenceError && error.status !== 401 && error.status !== 403) {
           metadataRetry = setTimeout(() => { metadataRetry = null; void refreshMetadata(); }, metadataDelay);
           metadataDelay = Math.min(30_000, metadataDelay * 2);
@@ -540,15 +545,16 @@ export function mountUploads(root, options) {
     })();
     render(); return cycle.promise;
   };
-  const pauseMetadata = () => {
-    metadataPaused = true; clearTimeout(metadataRetry); metadataRetry = null;
+  const cancelMetadata = () => {
+    clearTimeout(metadataRetry); metadataRetry = null;
     const old = metadataRead; metadataRead = null; old?.controller.abort();
   };
+  const pauseMetadata = () => { metadataPaused = true; cancelMetadata(); };
   const resumeMetadata = () => {
     if (stopped || globalThis.document?.hidden) return;
     const wasPaused = metadataPaused;
     metadataPaused = false;
-    if (wasPaused || metadataFailed || !limits) void refreshMetadata();
+    if (wasPaused || metadataBusy || metadataError || !limits) void refreshMetadata();
   };
   const metadataVisibility = () => globalThis.document?.hidden ? pauseMetadata() : resumeMetadata();
   globalThis.document?.addEventListener?.("visibilitychange", metadataVisibility);
@@ -569,6 +575,12 @@ export function mountUploads(root, options) {
   return {
     initialized,
     refresh: refreshMetadata,
+    setMetadataActive: (value) => {
+      if (value === metadataActive) return;
+      metadataActive = value;
+      if (value) void refreshMetadata();
+      else { cancelMetadata(); render(); }
+    },
     ready,
     count: () => entries.length,
     ids: () => { if (!ready()) throw new Error("Wait for uploads to finish, or remove the unfinished files"); return attachmentIDs(entries.map((entry) => entry.id)); },
