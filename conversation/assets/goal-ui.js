@@ -368,11 +368,11 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
     }
     showObjective();
   }
-  function readSelectedObjective({recovery = false, focus} = {}) {
+  function readSelectedObjective({recovery = false, focus, resume, message} = {}) {
     const row = chosen();
     if (!selectedDetails || !row) return false;
     if (!fieldAllowed()) { feedback("Couldn’t load the objective.", true); return false; }
-    void read({selection: {scope: page.scope, id: row.id, field: "objective"}, preview: true, recovery, focus});
+    void read({selection: {scope: page.scope, id: row.id, field: "objective"}, preview: true, recovery, focus, resume, message});
     return true;
   }
   function unfinishedGoal(row) {
@@ -582,7 +582,7 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
   // The negotiated client validates structure and owns the read deadline.
   // Keep the initiating page, cut and field attached to this dialog read.
   async function read({cursor, selection, message = "", preview = false, initial = false, recovery = false, focus,
-    editDraft} = {}) {
+    editDraft, resume} = {}) {
     if (!dialog.open || !available() || pending || changing) return;
     if (selection && reloadNeeded) return;
     if (selection && !fieldAllowed()) { controls(); return; }
@@ -594,7 +594,7 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
     if (!selectedDetails) reloadNeeded = false;
     clearValue();
     if (selectedObjective) showObjective("Loading objective…");
-    if (!selectedObjective) feedback(selection ? "Loading field…" : initial ? "Loading goal…" : "", Boolean(selection));
+    if (!selectedObjective) feedback(selection ? "Loading field…" : initial || resume ? "Loading goal…" : "", Boolean(selection));
     controls();
     if (signal.aborted) return;
     const current = () => pending === request && dialog.open && page === previous && !signal.aborted &&
@@ -625,13 +625,18 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
       if (!current()) return;
       if (!available()) { close(); return; }
       if (selection) {
-        if (!fieldAllowed()) { controls(); return; }
+        if (!fieldAllowed()) {
+          if (resume) feedback("Couldn’t load the objective.", true);
+          controls();
+          return;
+        }
         if (!result || result.scope !== selection.scope || result.id !== selection.id || result.field !== selection.field) throw new Error();
         if (selectedObjective) {
           if (typeof result.value !== "string" || !result.value.length) throw new Error();
           confirmedObjective = {scope: selection.scope, id: selection.id, value: result.value};
           setSavedName(selection.id, result.value);
           showObjective();
+          if (resume) feedback(message(page));
         }
         if (!preview) {
           feedback(result.value === null ? "No value." : "", true);
@@ -644,11 +649,26 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
         if (cursor !== undefined && (result.scope !== previous.scope || result.next === cursor)) {
           throw Object.assign(new Error(), {code: "goal_stale"});
         }
+        if (resume?.staleScope && resume.staleScope === result.scope) {
+          reloadNeeded = true;
+          confirmedObjective = null;
+          showObjective();
+          feedback("Couldn’t load the current goal.");
+          return;
+        }
         reloadNeeded = false;
+        if (resume && confirmedObjective) {
+          const previousRow = chosen(), nextRow = result.goals.find(row => row.id === resume.id);
+          if (previousRow?.id !== resume.id || nextRow?.revision !== previousRow.revision || !fieldAllowed()) {
+            confirmedObjective = null;
+          }
+        }
         showPage(result, cursor);
         loadedPage = true;
-        const notice = typeof message === "function" ? message(result) : message;
-        feedback(notice || (cursor === undefined && !result.goals.length ? "No goal set" : ""));
+        if (!resume || !chosen()) {
+          const notice = typeof message === "function" ? message(result) : message;
+          feedback(notice || (cursor === undefined && !result.goals.length ? "No goal set" : ""));
+        }
         if (!selectedDetails || initial) dialog.scrollTop = 0;
       }
     } catch (error) {
@@ -659,7 +679,11 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
         invalidate();
         return;
       }
-      if (selection && !fieldAllowed()) { controls(); return; }
+      if (selection && !fieldAllowed()) {
+        if (resume) feedback("Couldn’t load the objective.", true);
+        controls();
+        return;
+      }
       if (selection && (error.status === 401 || error.status === 403)) {
         retireField(selectedObjective ? "Couldn’t load the objective." : "Couldn’t load the goal field.");
         controls();
@@ -668,7 +692,11 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
         if (editing) editing.scope = null;
         staleGoalID = selection?.id ?? selectedID;
         reloadNeeded = true;
-        refresh = !recovery;
+        refresh = resume ? error.status === 409 && error.code === "goal_stale" && !resume.restarted : !recovery;
+        if (refresh && resume) {
+          resume.restarted = true;
+          resume.staleScope = selection?.scope;
+        }
         if (!refresh) {
           confirmedObjective = null;
           showObjective();
@@ -696,12 +724,12 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
       if (pending === request) {
         pending = null;
         controls();
-        if (refresh) void read({recovery: true, message, focus, editDraft});
+        if (refresh) void read({recovery: true, message, focus, editDraft, resume});
         else if (loadedPage && editDraft && editing === editDraft && chosen()?.id === editDraft.id &&
             directoryActionAvailable("edit", chosen()) && canWrite() && canEdit()) {
           void editSelected({refreshed: true});
         } else {
-          const readingObjective = loadedPage && readSelectedObjective({recovery, focus});
+          const readingObjective = loadedPage && readSelectedObjective({recovery, focus, resume, message});
           if (!readingObjective && available() && dialog.open) restoreGoalFocus(focus);
           if (savedGoals && (loadedPage || selectedObjective)) void readSavedNames({recovery});
         }
@@ -807,7 +835,7 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
     browsing?.abort();
     browsing = null;
     changing = request;
-    let message = "", refresh = false;
+    let message = "", refresh = false, resume;
     const current = () => changing === request && !signal.aborted && dialog.open && available() &&
       canWrite() && (action !== "edit" || canEdit());
     feedback("Saving…");
@@ -820,8 +848,11 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
       clearDraft();
       refresh = true;
       if (action === "resume") {
+        if (selectedDetails) resume = {id: result.id, restarted: false};
         message = observed => {
-          const row = observed?.scope === result.scope && observed.goals.find(goal => goal.id === result.id);
+          // Automatic work can advance the directory after the exact Resume
+          // receipt. Only the addressed row on this fresh page can confirm it.
+          const row = (selectedDetails || observed?.scope === result.scope) && observed?.goals.find(goal => goal.id === result.id);
           if (row?.status === "active") return "Goal resumed.";
           if (row) return "The goal could not be activated. Check its current status and budget.";
           return selectedDetails ? "Couldn’t confirm that the goal resumed." : "Goal saved.";
@@ -860,7 +891,7 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
         controls();
         if (refresh && available()) {
           if (!selectedDetails) title.focus({preventScroll: true});
-          void read({message, recovery: selectedDetails, focus});
+          void read({message, recovery: selectedDetails, focus, resume});
         } else feedback(message);
       }
     }

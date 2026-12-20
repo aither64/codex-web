@@ -1046,15 +1046,17 @@ class MemoryStorage {
       mock.timers.enable({apis: ["setTimeout"]});
       try {
         const deadline = async (ms = 10_000) => { mock.timers.tick(ms); await tick(); };
-        function mountCold(steps, selectedDetails = true) {
+        function mountCold(steps, selectedDetails = true, resumeReadback = {}) {
           const {document, root, get} = createGoalControls();
           const calls = [];
-          let current = true, fieldRight = true, revised = false;
+          let current = true, fieldRight = true, revised = false, advanced = false, fieldBecameStale = false;
           const client = createConversationClient({id: "opaque", fetch: async (path, options) => {
             const query = new URL(path, "https://example.test").searchParams;
             const method = options.method ?? "GET";
-            const field = query.get("field"), scope = revised ? "resumed" : "original";
+            const field = query.get("field");
             const kind = method === "POST" ? "write" : field ?? "page";
+            if (revised && kind === "page" && resumeReadback.advance) advanced = true;
+            const scope = !revised ? "original" : fieldBecameStale ? "refreshed" : advanced ? "advanced" : "resumed";
             const call = {kind, path, signal: options.signal};
             calls.push(call);
             let normal;
@@ -1064,12 +1066,15 @@ class MemoryStorage {
               normal = {scope: "resumed", id};
             } else if (field) {
               assert.equal(query.get("scope"), scope);
-              assert.equal(query.get("id"), id);
-              normal = {scope, id, field, value: "Verified objective"};
+              const fieldID = revised && resumeReadback.replaced ? otherID : id;
+              assert.equal(query.get("id"), fieldID);
+              normal = {scope, id: fieldID, field, value: "Verified objective"};
             } else {
               assert.equal(query.get("accounting"), "true");
               normal = {scope, next: null, goals: [{...directoryRows[0], parent: null, replacedBy: null,
-                status: revised ? "active" : "blocked", locked: false}]};
+                id: revised && resumeReadback.replaced ? otherID : id,
+                revision: revised && resumeReadback.wordingChanged ? "2" : directoryRows[0].revision,
+                status: revised ? resumeReadback.status ?? "active" : "blocked", locked: false}]};
             }
             const step = steps[kind]?.shift();
             if (step === "fetch" || step === "body") {
@@ -1080,6 +1085,11 @@ class MemoryStorage {
             if (step === "untyped") return present({code: "other"}, 503);
             if (step === "denied") return present({code: "denied"}, 403);
             if (step === "abort") throw new DOMException("Conversation request timed out", "AbortError");
+            if (step === "stale") {
+              fieldBecameStale = !resumeReadback.repeatScope;
+              return present({code: "goal_stale"}, 409);
+            }
+            if (step === "conflict") return present({code: "other"}, 409);
             return present(normal);
           }});
           const view = mountGoalView({document, isCurrent: () => current, directory: {
@@ -1179,6 +1189,61 @@ class MemoryStorage {
           await tick();
           assert.equal(f.calls.filter(call => call.kind === "write").length, 1);
           f.view.invalidate();
+        }
+
+        const resumeAndPaint = async f => {
+          await tick();
+          assert.equal(f.get("state").textContent, "Blocked");
+          f.get("resume").click();
+          await tick();
+          assert.equal(f.calls.filter(call => call.kind === "write").length, 1);
+        };
+        for (const firstStale of ["page", "objective", null]) {
+          const options = firstStale ? {[firstStale]: [null, "stale"]} : {};
+          const f = mountCold(options, true, {advance: true});
+          await resumeAndPaint(f);
+          assert.deepEqual(kinds(f), ["page", "objective", "write", "page",
+            ...(firstStale === "objective" ? ["objective", "page"] : firstStale === "page" ? ["page"] : []), "objective"]);
+          assert.equal(new URL(f.calls.at(-1).path, "https://example.test").searchParams.get("scope"),
+            firstStale ? "refreshed" : "advanced");
+          assert.equal(f.get("status").textContent, "Goal resumed.");
+          assert.equal(f.get("state").textContent, "Active");
+          f.view.invalidate();
+        }
+        for (const [step, expectedCalls] of [["stale", 7], ["conflict", 5], ["denied", 5]]) {
+          const f = mountCold({objective: [null, step, step]}, true, {advance: true});
+          await resumeAndPaint(f);
+          assert.equal(f.calls.length, expectedCalls);
+          assert.notEqual(f.get("status").textContent, "Goal resumed.");
+          assert(f.get("objective").hidden);
+          f.view.invalidate();
+        }
+        const sameScope = mountCold({objective: [null, "stale"]}, true, {repeatScope: true});
+        await resumeAndPaint(sameScope);
+        assert.deepEqual(kinds(sameScope), ["page", "objective", "write", "page", "objective", "page"]);
+        assert.equal(sameScope.get("status").textContent, "Couldn’t load the current goal.");
+        sameScope.view.invalidate();
+        for (const result of [{status: "blocked"}, {replaced: true}]) {
+          const f = mountCold({}, true, result);
+          await resumeAndPaint(f);
+          assert.match(f.get("status").textContent, result.replaced ? /Couldn’t confirm/ : /could not be activated/);
+          if (result.replaced) {
+            assert(f.get("objective").hidden);
+            assert.equal(new URL(f.calls.at(-1).path, "https://example.test").searchParams.get("id"), otherID);
+          }
+          else assert.equal(f.get("state").textContent, "Blocked");
+          f.view.invalidate();
+        }
+        for (const wordingChanged of [false, true]) {
+          const f = mountCold({objective: [null, "stale", "body"]}, true, {wordingChanged});
+          await resumeAndPaint(f);
+          assert.equal(f.get("objective").textContent, wordingChanged ? "Loading objective…" : "Verified objective");
+          assert.notEqual(f.get("status").textContent, "Goal resumed.");
+          f.get("close").click();
+          f.calls.at(-1).release();
+          await deadline();
+          assert.deepEqual(kinds(f), ["page", "objective", "write", "page", "objective", "page", "objective"]);
+          assert(f.get("objective").hidden);
         }
       } finally { mock.timers.reset(); }
     }
