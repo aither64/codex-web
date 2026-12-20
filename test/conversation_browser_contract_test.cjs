@@ -1003,6 +1003,8 @@ class MemoryStorage {
       get("strip").click();
       await tick();
       assert.equal(saved.hidden, false, "multiple current goals display their verified names on entry");
+      assert.equal(saved.open, true, "multiple current goals open the goal choices");
+      assert.equal(find("Reload goals"), undefined);
       const unnamed = find("Saved goal");
       assert.equal(unnamed?.name, "button", "the failed optional read retains the verified choice");
       assert.equal(find("Another objective")?.name, "button");
@@ -1024,9 +1026,10 @@ class MemoryStorage {
       assert.equal(get("draft").value, "Full editing objective");
       get("edit-cancel").click();
       wordAvailable = true;
-      find("Reload goals").click();
+      find("Another objective").click();
+      unnamed.click();
       await tick();
-      assert.equal(get("objective").textContent, "Recovered objective", "late text updates the selected goal");
+      assert.equal(get("objective").textContent, "Recovered objective", "explicit selection reads the objective again");
       mayRead = false;
       view.refreshAccess();
       assert.equal(unnamed.textContent, "Saved goal");
