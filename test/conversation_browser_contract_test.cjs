@@ -1040,6 +1040,149 @@ class MemoryStorage {
       assert.equal(get("state").textContent, "Paused");
     }
 
+    // Deadline recovery uses the real client while the dialog owns the read.
+    {
+      const {mock} = require("node:test");
+      mock.timers.enable({apis: ["setTimeout"]});
+      try {
+        const deadline = async (ms = 10_000) => { mock.timers.tick(ms); await tick(); };
+        function mountCold(steps, selectedDetails = true) {
+          const {document, root, get} = createGoalControls();
+          const calls = [];
+          let current = true, fieldRight = true, revised = false;
+          const client = createConversationClient({id: "opaque", fetch: async (path, options) => {
+            const query = new URL(path, "https://example.test").searchParams;
+            const method = options.method ?? "GET";
+            const field = query.get("field"), scope = revised ? "resumed" : "original";
+            const kind = method === "POST" ? "write" : field ?? "page";
+            const call = {kind, path, signal: options.signal};
+            calls.push(call);
+            let normal;
+            if (kind === "write") {
+              assert.deepEqual(JSON.parse(options.body), {scope: "original", action: "resume", id});
+              revised = true;
+              normal = {scope: "resumed", id};
+            } else if (field) {
+              assert.equal(query.get("scope"), scope);
+              assert.equal(query.get("id"), id);
+              normal = {scope, id, field, value: "Verified objective"};
+            } else {
+              assert.equal(query.get("accounting"), "true");
+              normal = {scope, next: null, goals: [{...directoryRows[0], parent: null, replacedBy: null,
+                status: revised ? "active" : "blocked", locked: false}]};
+            }
+            const step = steps[kind]?.shift();
+            if (step === "fetch" || step === "body") {
+              const late = new Promise(resolve => { call.release = () => resolve(step === "fetch" ? present(normal) : normal); });
+              return step === "fetch" ? late : {...present(normal), json: () => late};
+            }
+            if (step === "unavailable") return present({code: "goal_unavailable"}, 503);
+            if (step === "untyped") return present({code: "other"}, 503);
+            if (step === "denied") return present({code: "denied"}, 403);
+            if (step === "abort") throw new DOMException("Conversation request timed out", "AbortError");
+            return present(normal);
+          }});
+          const view = mountGoalView({document, isCurrent: () => current, directory: {
+            selectedDetails, accounting: true, goalPage: client.goalPage, goalField: client.goalField,
+            canReadField: () => fieldRight, canWrite: () => true, mutateGoalDirectory: client.mutateGoalDirectory,
+          }});
+          get("strip").click();
+          return {calls, get, root, view, loseScope() { current = false; view.refreshAccess(); },
+            loseField() { fieldRight = false; view.refreshAccess(); }};
+        }
+        const kinds = f => f.calls.map(call => call.kind);
+        const cold = mountCold({page: ["fetch"], objective: ["body"]});
+        await tick();
+        assert.deepEqual(kinds(cold), ["page"]);
+        assert.equal(cold.get("status").textContent, "Loading goal…");
+        assert(cold.get("resume").hidden);
+        await deadline(9_999);
+        assert.deepEqual(kinds(cold), ["page"]);
+        await deadline(1);
+        assert.deepEqual(kinds(cold), ["page", "page", "objective"]);
+        assert.equal(cold.calls[0].path, cold.calls[1].path);
+        assert(cold.calls[0].signal.aborted);
+        assert(cold.get("resume").disabled);
+        assert.equal(cold.get("objective").textContent, "Loading objective…");
+        await deadline();
+        assert.equal(cold.get("objective").textContent, "Verified objective");
+        assert.equal(cold.get("state").textContent, "Blocked");
+        assert.equal(cold.get("resume").disabled, false);
+        assert.equal(cold.calls[2].path, cold.calls[3].path);
+        assert(cold.calls[2].signal.aborted);
+        for (const call of cold.calls) call.release?.();
+        await tick();
+        assert.deepEqual(kinds(cold), ["page", "page", "objective", "objective"]);
+        assert(!cold.root.descendants().some(node => node.textContent === "Reload goals"));
+        cold.view.invalidate();
+
+        const unavailable = mountCold({page: ["unavailable"]});
+        await tick();
+        assert.deepEqual(kinds(unavailable), ["page", "page", "objective"]);
+        assert.equal(unavailable.get("objective").textContent, "Verified objective");
+        unavailable.view.invalidate();
+
+        for (const outcome of ["untyped", "denied", "abort", "close", "scope", "legacy"]) {
+          const immediate = ["untyped", "denied", "abort"].includes(outcome);
+          const f = mountCold({page: [immediate ? outcome : "fetch"]}, outcome !== "legacy");
+          await tick();
+          if (outcome === "close") f.get("close").click();
+          if (outcome === "scope") f.loseScope();
+          await deadline();
+          assert.deepEqual(kinds(f), ["page"], outcome);
+          if (outcome === "denied" || outcome === "close" || outcome === "scope") assert(!f.get("dialog").open);
+          f.calls[0].release?.();
+          await tick();
+          assert.deepEqual(kinds(f), ["page"], outcome);
+          f.view.invalidate();
+        }
+
+        const withdrawn = mountCold({objective: ["body"]});
+        await tick();
+        withdrawn.loseField();
+        await deadline();
+        withdrawn.calls[1].release();
+        await tick();
+        assert.deepEqual(kinds(withdrawn), ["page", "objective"]);
+        assert(withdrawn.get("objective").hidden);
+        withdrawn.view.invalidate();
+
+        const exhausted = mountCold({page: ["fetch", "unavailable"]});
+        await tick();
+        await deadline();
+        await deadline();
+        assert.deepEqual(kinds(exhausted), ["page", "page"]);
+        assert.equal(exhausted.get("status").textContent, "Couldn’t load the goal.");
+        exhausted.view.invalidate();
+
+        const staleField = mountCold({objective: ["body", "body"]});
+        await tick();
+        await deadline();
+        await deadline();
+        assert.deepEqual(kinds(staleField), ["page", "objective", "objective"]);
+        assert.equal(staleField.get("status").textContent, "Couldn’t load the objective.");
+        staleField.view.invalidate();
+
+        for (const lost of [false, true]) {
+          const f = mountCold({page: [null, "fetch"], write: [lost ? "body" : null]});
+          await tick();
+          f.get("resume").click();
+          await tick();
+          if (lost) await deadline(35_000);
+          assert.deepEqual(kinds(f), ["page", "objective", "write", "page"]);
+          await deadline();
+          assert.deepEqual(kinds(f), ["page", "objective", "write", "page", "page", "objective"]);
+          assert.equal(f.get("state").textContent, "Active");
+          assert.equal(f.get("objective").textContent, "Verified objective");
+          assert.match(f.get("status").textContent, lost ? /Could not confirm the change/ : /^Goal resumed\.$/);
+          for (const call of f.calls) call.release?.();
+          await tick();
+          assert.equal(f.calls.filter(call => call.kind === "write").length, 1);
+          f.view.invalidate();
+        }
+      } finally { mock.timers.reset(); }
+    }
+
     // Mutation authority does not imply access to a goal field.
     {
       const {document, root, get} = createGoalControls();
