@@ -2310,3 +2310,34 @@ not durable state and require no migration. A pending lookup reports
 `citationsPending`; the standard browser retries the affected page with backoff.
 Hosts using a custom transcript view should retry pages with pending references
 and merge updated entries by their existing turn/item identities.
+
+### Application-owned delivery v2
+
+An application can negotiate `Capabilities.DurableDeliveryV2` and provide
+`Operations.DeliveriesV2` for the scoped delivery routes. The application
+advertises its capability to the browser. The browser can use
+`deliveriesV2`, `deliveryV2`, `admitDeliveryV2`, and `dropDeliveryV2`
+on the existing conversation client. After obtaining the stable inbox scope,
+pass it as the `scope` option to bind subsequent results. V1 applications
+continue using their existing provider, capability, and response format.
+
+V2 POST takes the captured `clientUserMessageId`, `message`, ordered
+`attachmentIds`, `selection`, `mode`, and `version: 2`. Modes are `send`,
+`steer`, or `queue`. Only `steer` takes a `turnId` and it must retain the
+original turn. Completion of a successful admission returns HTTP 202 after
+the provider has acknowledged durable storage. An exact repeat reconciles
+the original request. A transport or storage error leaves that outcome
+unconfirmed.
+
+V2 collection GET publishes `canEnqueue`, the current admission
+`selection` when allowed, and supported `modes`. Its `entries` are ordered
+by the saved `sequence` and include up to 20 outstanding plus 100 recent
+terminal outcomes. Collection and exact-ID GET are passive. Status includes
+scope, UUID, sequence, mode and state. A `sent` result includes the exact
+native `eventKind` and `eventSequence`, with applicable `turnId` or
+`queueId`. Status omits saved input and private diagnostic details.
+
+DELETE of an exact delivery ID competes with issuance in the provider's
+durable store. A withdrawal returns `withdrawn`, retaining a tombstone
+even if the original admission has yet to arrive. This early tombstone has
+no mode. When issue has already won, DELETE returns the actual saved status.

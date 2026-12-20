@@ -187,3 +187,35 @@ test("sent POST removes a pending row despite an old GET and failed followup",as
     view.present(delivery("queued",2));assert.equal(root.children[0].dataset.deliveryState,"queued");
   }finally{view.destroy()}
 });
+
+test("negotiated delivery v2 uses scoped passive status and exact Drop", async () => {
+  const {createConversationClient} = await import("../conversation/assets/conversation.js");
+  const scope = "selected", id = "11111111-1111-4111-8111-111111111111", requests = [];
+  const input = {version:2, clientUserMessageId:id, mode:"send", selection:"a".repeat(64), message:"original"};
+  let status = {version:2, scope, clientUserMessageId:id, mode:"send", sequence:1, state:"queued"}, postCode = 202;
+  const client = createConversationClient({id:"session~lead", basePath:"/test", fetch:async (path, init) => {
+    requests.push([path, init.method || "GET", init.body]);
+    const collection = (!init.method || init.method === "GET") && path.endsWith("/deliveries");
+    const payload = collection ? {version:2, scope, canEnqueue:true, selection:input.selection, modes:["send"], entries:[status]} : status;
+    return {ok:true, status:init.method === "POST" ? postCode : 200, json:async () => payload};
+  }});
+  assert.equal((await client.deliveriesV2()).selection, input.selection);
+  assert.equal((await client.admitDeliveryV2(input, {scope})).state, "queued");
+  status = {...status, receipt:{eventKind:"input_received", eventSequence:8}, state:"sent"};
+  assert.equal((await client.deliveryV2(id, {scope})).receipt.eventSequence, 8);
+  assert.equal((await client.dropDeliveryV2(id, {scope})).state, "sent");
+  assert.deepEqual(requests.map(([path, method]) => [path, method]), [
+    ["/test/conversations/session~lead/deliveries", "GET"],
+    ["/test/conversations/session~lead/deliveries", "POST"],
+    ["/test/conversations/session~lead/deliveries/" + id, "GET"],
+    ["/test/conversations/session~lead/deliveries/" + id, "DELETE"],
+  ]);
+  assert.deepEqual(JSON.parse(requests[1][2]), input);
+  assert.equal(requests[3][2], undefined);
+  postCode = 200;
+  await assert.rejects(client.admitDeliveryV2(input, {scope}), /acknowledgement/);
+  status = {...status, scope:"foreign"};
+  await assert.rejects(client.deliveryV2(id, {scope}), /Invalid durable delivery status/);
+  status = {...status, version:1, scope};
+  await assert.rejects(client.deliveryV2(id, {scope}), /Invalid durable delivery status/);
+});
