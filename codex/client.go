@@ -5625,20 +5625,29 @@ func (c *Client) SendWithOptions(
 	}
 	turnID, err := c.ActiveTurnID(ctx, threadID)
 	if err != nil {
+		if loaded {
+			err = classifyLoadedSendRefusal(err, threadID, "")
+		}
 		return refuseUnwritten(err)
 	}
 	if loaded {
 		metadata, err = c.ReadThreadMetadata(ctx, threadID, true)
 		if err != nil {
-			return refuseUnwritten(err)
+			return refuseUnwritten(classifyLoadedSendRefusal(err, threadID, ""))
 		}
 		status := metadata.Status["type"]
 		if !(status == "idle" && turnID == "" || status == "active" && turnID != "") {
+			if status == "idle" || status == "active" || status == "notLoaded" {
+				return refuseUnwritten(errLoadedSendStateChanged)
+			}
 			return refuseUnwritten(errors.New("send requires a current loaded turn state"))
 		}
 	}
 	steered := turnID != ""
 	if attempted && attempt.Steered != steered {
+		if loaded {
+			return refuseUnwritten(fmt.Errorf("%w: prepared message no longer matches the thread state", errLoadedSendStateChanged))
+		}
 		return refuseUnwritten(errors.New("prepared message no longer matches the thread state"))
 	}
 	var selection *turnProgramSelection
@@ -5680,6 +5689,9 @@ func (c *Client) SendWithOptions(
 		}
 		var refusal *rpcCallError
 		if errors.As(requestErr, &refusal) && (refusal.code == -32600 || refusal.code == -32601 || refusal.code == -32602) {
+			if loaded {
+				requestErr = classifyLoadedSendRefusal(requestErr, threadID, turnID)
+			}
 			return c.restoreUnwrittenSendOutcome(ctx, threadID, text, clientUserMessageID, actionContext, normalizedOptions.Digest, admissionClaim, requestErr)
 		}
 		reconcileContext := context.Background()

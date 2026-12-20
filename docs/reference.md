@@ -258,6 +258,9 @@ The JSON ledger stays at schema 3. Imported uncertain attempts keep that meaning
 
 The conversation handler returns `message_not_sent` with `notSent: true` for
 the former and `message_delivery_unknown` with `notSent: false` for the latter.
+With `LoadedSendContext`, an exact unloaded-thread or changed-turn refusal
+is retryable when the ledger confirms no input was issued. A later attempt
+needs a fresh loaded guard and the same submission identity and options.
 After validation and mutation locking, admitted sends retain the operation's
 deadline and observe server shutdown, but browser disconnection does not cancel
 dispatch or receipt recording. A lost HTTP reply can therefore be reconciled

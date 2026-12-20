@@ -3,9 +3,12 @@ package codex
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 )
 
 var errSendAdmissionChanged = errors.New("message attempt changed before write admission")
+var errLoadedSendStateChanged = errors.New("loaded send state changed")
 
 // Writer acquisition failed, or admission consumed the deadline before a writer
 // was requested. No message bytes were handed to the WebSocket writer.
@@ -30,7 +33,9 @@ func (c *Client) unwrittenSendOutcome(ctx context.Context, threadID, text, clien
 		return SendReceipt{}, &UnknownSendOutcomeError{Err: err}
 	}
 	if !state.queued && ((state.found && state.attempt.State == "prepared") || (!state.found && allowAbsent)) {
-		return SendReceipt{}, &MessageNotSentError{Err: requestErr, Retryable: retryableDeliveryError(requestErr)}
+		return SendReceipt{}, &MessageNotSentError{
+			Err: requestErr, Retryable: retryableDeliveryError(requestErr) || errors.Is(requestErr, errLoadedSendStateChanged),
+		}
 	}
 	if state.found && !state.queued {
 		receipt, accepted, err := c.reconcileSend(ctx, threadID, text, clientID, state.attempt)
@@ -42,6 +47,31 @@ func (c *Client) unwrittenSendOutcome(ctx context.Context, threadID, text, clien
 		}
 	}
 	return SendReceipt{}, &UnknownSendOutcomeError{Err: requestErr}
+}
+
+// Only exact native refusals for this thread or expected turn are temporary.
+// The caller must still check the ledger before reporting non-submission.
+func classifyLoadedSendRefusal(err error, thread, turn string) error {
+	if IsThreadNotFound(err, thread) {
+		return fmt.Errorf("%w: %w", errLoadedSendStateChanged, err)
+	}
+	var refusal *rpcCallError
+	if !errors.As(err, &refusal) || refusal.code != -32600 ||
+		(len(refusal.data) != 0 && string(refusal.data) != "null") {
+		return err
+	}
+	if refusal.message == "thread not found: "+thread || refusal.message == "thread not loaded: "+thread {
+		return fmt.Errorf("%w: %w", errLoadedSendStateChanged, err)
+	}
+	if turn != "" {
+		actual, match := strings.CutPrefix(refusal.message, "expected active turn id `"+turn+"` but found `")
+		actual, end := strings.CutSuffix(actual, "`")
+		if refusal.message == "no active turn to steer" ||
+			match && end && actual != "" && actual != turn && !strings.ContainsAny(actual, "` \t\r\n") {
+			return fmt.Errorf("%w: %w", errLoadedSendStateChanged, err)
+		}
+	}
+	return err
 }
 
 func retryableDeliveryError(err error) bool {
