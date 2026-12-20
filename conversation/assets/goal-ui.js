@@ -854,6 +854,7 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
           // receipt. Only the addressed row on this fresh page can confirm it.
           const row = (selectedDetails || observed?.scope === result.scope) && observed?.goals.find(goal => goal.id === result.id);
           if (row?.status === "active") return "Goal resumed.";
+          if (selectedDetails && row) return directoryStatuses[row.status];
           if (row) return "The goal could not be activated. Check its current status and budget.";
           return selectedDetails ? "Couldn’t confirm that the goal resumed." : "Goal saved.";
         };

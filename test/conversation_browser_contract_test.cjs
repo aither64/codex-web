@@ -1074,7 +1074,10 @@ class MemoryStorage {
               normal = {scope, next: null, goals: [{...directoryRows[0], parent: null, replacedBy: null,
                 id: revised && resumeReadback.replaced ? otherID : id,
                 revision: revised && resumeReadback.wordingChanged ? "2" : directoryRows[0].revision,
-                status: revised ? resumeReadback.status ?? "active" : "blocked", locked: false}]};
+                status: !revised ? "blocked" : fieldBecameStale ?
+                  resumeReadback.afterStaleStatus ?? resumeReadback.status ?? "active" :
+                  resumeReadback.status ?? "active", locked: false}]};
+              call.status = normal.goals[0].status;
             }
             const step = steps[kind]?.shift();
             if (step === "fetch" || step === "body") {
@@ -1223,17 +1226,39 @@ class MemoryStorage {
         assert.deepEqual(kinds(sameScope), ["page", "objective", "write", "page", "objective", "page"]);
         assert.equal(sameScope.get("status").textContent, "Couldn’t load the current goal.");
         sameScope.view.invalidate();
-        for (const result of [{status: "blocked"}, {replaced: true}]) {
-          const f = mountCold({}, true, result);
+        for (const [status, label] of [["blocked", "Blocked"], ["budget_limited", "Goal budget reached"]]) {
+          const f = mountCold({objective: [null, "stale", "body"]}, true,
+            {advance: true, afterStaleStatus: status});
           await resumeAndPaint(f);
-          assert.match(f.get("status").textContent, result.replaced ? /Couldn’t confirm/ : /could not be activated/);
-          if (result.replaced) {
-            assert(f.get("objective").hidden);
-            assert.equal(new URL(f.calls.at(-1).path, "https://example.test").searchParams.get("id"), otherID);
-          }
-          else assert.equal(f.get("state").textContent, "Blocked");
+          assert.deepEqual(kinds(f), ["page", "objective", "write", "page", "objective", "page", "objective"]);
+          assert.deepEqual(f.calls.filter(call => call.kind === "page").map(call => call.status), ["blocked", "active", status]);
+          assert.deepEqual([f.calls[4], f.calls[6]].map(call =>
+            new URL(call.path, "https://example.test").searchParams.get("scope")), ["advanced", "refreshed"]);
+          assert.equal(f.get("state").textContent, label);
+          f.calls.at(-1).release();
+          await tick();
+          assert.equal(f.get("status").textContent, label);
+          assert.equal(f.get("objective").textContent, "Verified objective");
+          assert.equal(f.calls.length, 7);
           f.view.invalidate();
         }
+        const immediatelyBlocked = mountCold({}, true, {status: "blocked"});
+        await resumeAndPaint(immediatelyBlocked);
+        assert.equal(immediatelyBlocked.get("status").textContent, "Blocked");
+        immediatelyBlocked.view.invalidate();
+        const replaced = mountCold({}, true, {replaced: true});
+        await resumeAndPaint(replaced);
+        assert.equal(replaced.get("status").textContent, "Couldn’t confirm that the goal resumed.");
+        assert(replaced.get("objective").hidden);
+        assert.equal(new URL(replaced.calls.at(-1).path, "https://example.test").searchParams.get("id"), otherID);
+        replaced.view.invalidate();
+        const legacyResume = mountCold({}, false, {status: "blocked"});
+        await tick();
+        legacyResume.get("resume").click();
+        await tick();
+        assert.equal(legacyResume.calls.filter(call => call.kind === "write").length, 1);
+        assert.equal(legacyResume.get("status").textContent, "The goal could not be activated. Check its current status and budget.");
+        legacyResume.view.invalidate();
         for (const wordingChanged of [false, true]) {
           const f = mountCold({objective: [null, "stale", "body"]}, true, {wordingChanged});
           await resumeAndPaint(f);
