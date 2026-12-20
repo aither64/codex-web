@@ -1003,11 +1003,11 @@ class MemoryStorage {
       const toggle = open => { saved.open = open; saved.listeners.get("toggle")(); };
       get("strip").click();
       await tick();
-      toggle(true);
-      await tick();
+      assert.equal(saved.open, true, "multiple current goals display their verified names on entry");
       const unnamed = find("Saved goal");
       assert.equal(unnamed?.name, "button", "the failed optional read retains the verified choice");
       assert.equal(find("Another objective")?.name, "button");
+      assert.equal(get("pause").hidden, true, "multiple current goals still require an explicit choice");
       assert(!root.descendants().some(node => node.textContent === id || node.textContent === otherID));
       unnamed.click();
       await tick();
