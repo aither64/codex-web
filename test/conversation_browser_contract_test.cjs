@@ -1323,13 +1323,27 @@ class MemoryStorage {
       const fields = ["objective", "blocker", "wait_for"].flatMap(field => rows.map(({id}, index) => ({
         scope, id, field, value: field === "wait_for" && index === 1 ? null : `Literal ${field} ${index}`,
       })));
-      const calls = [];
-      let held;
+      const calls = [], writes = [];
+      const resumedScope = "resumed_scope";
+      const resumedPage = {scope: resumedScope, goals: [rows[0], {...rows[1], status: "active"}], next: null};
+      let held, resumed = false;
       const client = createConversationClient({id: "opaque", readSteps: true, fetch: async (target, options) => {
         const query = new URL(target, "https://example.test").searchParams;
         const step = new Headers(options.headers).get("X-Workspace-Read-Step");
+        if (options.method === "POST") {
+          writes.push(JSON.parse(options.body));
+          assert.equal(step, null);
+          resumed = true;
+          return Response.json({scope: resumedScope, id: otherID});
+        }
         calls.push({query: query.toString(), step});
         if (query.has("objective")) return Response.json({...page, objective: null});
+        if (resumed) {
+          if (!query.has("field")) return Response.json(resumedPage);
+          assert.equal(query.get("scope"), resumedScope);
+          const literal = fields.find(item => item.id === query.get("id") && item.field === query.get("field"));
+          return Response.json({...literal, scope: resumedScope, value: literal.value && "Current " + literal.value});
+        }
         assert.equal(query.get("details"), "auto");
         if (step === "1") {
           return Response.json({continuation: next}, {status: 202, headers: {"Cache-Control": "no-store"}});
@@ -1340,7 +1354,6 @@ class MemoryStorage {
       }});
       const view = mountGoalView({document, isCurrent: () => true, directory: {
         ...client, selectedDetails: true, accounting: true, canReadField: () => true, canWrite: () => true,
-        mutateGoalDirectory: async () => assert.fail("a passive field read wrote a goal"),
       }});
       const tick = () => new Promise(setImmediate);
       const progressCalls = [
@@ -1373,6 +1386,30 @@ class MemoryStorage {
       await tick();
       assert.deepEqual(calls, [...progressCalls, ...progressCalls]);
       assert.equal(entries(root).length, 0, "a closed dialog discards the late bundle");
+
+      get("strip").click();
+      await tick();
+      const refused = held;
+      refused.resolve(Response.json({code: "goal_unavailable"}, {status: 503}));
+      await tick();
+      assert.equal(calls.length, 3 * progressCalls.length, "bundle failure does not fan out or reread accounting");
+      assert.equal(entries(root).length, 2);
+      assert(entries(root).every(card => !entryGet(card, "resume").disabled));
+      assert.deepEqual(writes, []);
+
+      get("close").click();
+      get("strip").click();
+      await tick();
+      const interrupted = held;
+      entryGet(entries(root)[1], "resume").click();
+      await tick();
+      assert.deepEqual(writes, [{scope, action: "resume", id: otherID}], "one scoped write while the bundle is pending");
+      assert.equal(entryGet(entries(root)[1], "state").textContent, "Active");
+      assert.equal(entryGet(entries(root)[1], "objective").textContent, "Current Literal objective 1");
+      interrupted.resolve(Response.json({...page, fields}));
+      await tick();
+      assert.equal(entryGet(entries(root)[1], "objective").textContent, "Current Literal objective 1");
+      assert.equal(writes.length, 1);
       view.invalidate();
     }
 
