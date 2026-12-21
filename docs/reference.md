@@ -121,7 +121,7 @@ reader for multiple goals. It neither implies nor replaces the singleton
 resolve the trusted `backend.Identity` on every call. The adapter returns an
 opaque observation scope and opaque page continuations. Later pages and selected
 objective, blocker or wait reads remain bound to that identity, generation and
-scope. Page reads never fetch fields.
+scope. Ordinary pages contain metadata only.
 
 An application can opt in to the shared HTTP projection by supplying
 `BackendTarget.Operations.GoalDirectory`. `GET /goal?view=directory` reads the
@@ -143,7 +143,7 @@ shape, opaque tokens, exact selection, row bounds and decimal strings without
 converting counters through JavaScript `Number`. Applications own traversal and
 selection state: restart from page one after `goal_stale`, discard superseded
 chains, and clear observations when their authority or conversation is replaced.
-The client does not poll, select a current goal or fetch fields eagerly.
+The ordinary read methods neither poll nor fetch fields eagerly.
 
 Directory rows retain exact 32-character lowercase hexadecimal IDs, positive
 wording revisions, nonnegative turn counts, lock state and nullable lineage.
@@ -160,6 +160,28 @@ exact decimal strings. `activeMs` measures active milliseconds, with
 zero distinct from unknown. Older rows and the seven-field default page
 omit the accounting object. Deploy the negotiated client with a reader
 that supplies the extended lifecycle states.
+
+A host that supplies `backend.GoalDirectoryObjectiveReader` and an independent
+`PresentGoalField` may opt its selected dialog into
+`GET /goal?view=directory&accounting=true&objective=auto`. The client method
+is `client.goalPageWithObjective({signal})`. This request takes no cursor,
+scope, or field selector. Its reply adds an `objective` member to the
+accounting page. A paginated or ambiguous page has `objective: null`.
+For a complete page the selection prefers a unique active goal, then a
+sole unfinished goal, then a sole historical row. The embedded objective
+uses the existing `{scope,id,field,value}` shape, with the returned page
+scope, that exact row ID, and `field: "objective"`.
+
+The adapter reads the page and at most one objective under the same
+trusted observation. It must keep the original field permission,
+presentation checks, and publication proof. A stale or denied field fails
+the combined request. The selected dialog may use the ordinary page and
+scoped field on its existing bounded cold recovery. Set its
+`goalPageWithObjective` callback only when the serving handler supports
+the opt-in operation. Ordinary and paged reads keep their original shape,
+and Edit still requests its own scoped original wording. Resume readback
+uses the ordinary page and field. A validated receipt gives immediate
+acknowledgment, then the current directory supplies the reported status.
 
 An application can independently supply
 `BackendTarget.Operations.GoalDirectoryWrite` and the current `GoalWrite`

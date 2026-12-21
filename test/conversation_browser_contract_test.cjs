@@ -1054,7 +1054,7 @@ class MemoryStorage {
             const query = new URL(path, "https://example.test").searchParams;
             const method = options.method ?? "GET";
             const field = query.get("field");
-            const kind = method === "POST" ? "write" : field ?? "page";
+            const kind = method === "POST" ? "write" : query.has("objective") ? "combined" : field ?? "page";
             if (revised && kind === "page" && resumeReadback.advance) advanced = true;
             const scope = !revised ? "original" : fieldBecameStale ? "refreshed" : advanced ? "advanced" : "resumed";
             const call = {kind, path, signal: options.signal};
@@ -1080,6 +1080,20 @@ class MemoryStorage {
               call.status = normal.goals[0].status;
             }
             const step = steps[kind]?.shift();
+            if (step === "ambiguous") normal.goals.push({...normal.goals[0], id: otherID});
+            if (kind === "combined") {
+              assert.equal(query.get("objective"), "auto");
+              normal.objective = {scope: step === "crossed" ? "crossed" : scope, id, field: "objective", value: "Verified objective"};
+              if (step === "ambiguous") normal.objective = null;
+              if (step === "paged") {
+                normal.goals = Array.from({length: 64}, (_, i) =>
+                  ({...normal.goals[0], id: (i + 1).toString(16).padStart(32, "0")}));
+                normal.next = "next_cut";
+                normal.objective = null;
+              }
+              if (step === "deadline") return new Promise(resolve => { call.release = () => resolve(present(normal)); });
+              if (step === "transient") return present({code: "goal_unavailable"}, 503);
+            }
             if (step === "fetch" || step === "body") {
               const late = new Promise(resolve => { call.release = () => resolve(step === "fetch" ? present(normal) : normal); });
               return step === "fetch" ? late : {...present(normal), json: () => late};
@@ -1097,6 +1111,7 @@ class MemoryStorage {
           }});
           const view = mountGoalView({document, isCurrent: () => current, directory: {
             selectedDetails, accounting: true, goalPage: client.goalPage, goalField: client.goalField,
+            goalPageWithObjective: resumeReadback.combined ? client.goalPageWithObjective : undefined,
             canReadField: () => fieldRight, canWrite: () => true, mutateGoalDirectory: client.mutateGoalDirectory,
           }});
           get("strip").click();
@@ -1201,6 +1216,29 @@ class MemoryStorage {
           await tick();
           assert.equal(f.calls.filter(call => call.kind === "write").length, 1);
         };
+        for (const mode of ["success", "ambiguous", "paged", "transient", "deadline", "stale", "crossed", "denied", "legacy"]) {
+          const scenario = mountCold({combined: [mode]}, mode !== "legacy", {combined: true});
+          await tick();
+          if (mode === "deadline") await deadline();
+          const fallback = ["transient", "deadline", "stale"].includes(mode);
+          const expected = mode === "legacy" ? ["page"] : fallback ? ["combined", "page", "objective"] : ["combined"];
+          assert.deepEqual(kinds(scenario), expected);
+          if (mode === "success" || fallback) {
+            assert.equal(scenario.get("objective").textContent, "Verified objective");
+          } else {
+            assert(scenario.get("objective").hidden);
+          }
+          for (const call of scenario.calls) call.release?.();
+          await tick();
+          assert.deepEqual(kinds(scenario), expected);
+          scenario.view.invalidate();
+        }
+        const ambiguousFallback = mountCold({combined: ["transient"], page: ["ambiguous"]}, true, {combined: true});
+        await tick();
+        assert.deepEqual(kinds(ambiguousFallback), ["combined", "page"]);
+        assert(ambiguousFallback.get("objective").hidden);
+        ambiguousFallback.view.invalidate();
+
         const heldResume = mountCold({write: ["body"], page: [null, "body"], objective: [null, "body"]},
           true, {advance: true});
         await resumeAndPaint(heldResume);

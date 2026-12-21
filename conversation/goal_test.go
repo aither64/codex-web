@@ -71,6 +71,8 @@ type goalDirectoryFixture struct {
 	pageErr, fieldErr     error
 	fieldValue            *string
 	pageCalls, fieldCalls int
+	objectiveCalls        int
+	objective             *backend.GoalDirectorySelectedObjective
 	continuations         []backend.GoalDirectoryContinuation
 	cancel                func()
 }
@@ -99,6 +101,15 @@ func (fixture *goalDirectoryFixture) ReadGoalPage(_ context.Context, identity ba
 		return backend.GoalDirectoryPage{}, backend.ErrGoalStale
 	}
 	return page, nil
+}
+
+func (fixture *goalDirectoryFixture) ReadGoalPageWithObjective(_ context.Context, identity backend.Identity,
+) (backend.GoalDirectoryPage, *backend.GoalDirectorySelectedObjective, error) {
+	fixture.objectiveCalls++
+	if identity != fixture.want {
+		return backend.GoalDirectoryPage{}, nil, backend.ErrGoalUnavailable
+	}
+	return fixture.pages[""], fixture.objective, fixture.pageErr
 }
 
 func (fixture *goalDirectoryFixture) ReadGoalField(_ context.Context, identity backend.Identity, scope backend.GoalDirectoryScope, id string, field backend.GoalDirectoryField) (*string, error) {
@@ -261,6 +272,83 @@ func TestGoalDirectoryHTTPPresenterPreservesOptionalNullness(t *testing.T) {
 					t.Fatal(response.Code, response.Body.String(), fixture.fieldCalls)
 				}
 			})
+		}
+	}
+}
+
+func TestGoalDirectoryHTTPAutomaticObjective(t *testing.T) {
+	identity := backend.Identity{BackendID: "test", ScopeKey: "scope", ConversationID: "thread", Directory: "/fixture", Generation: "generation"}
+	goal := goalDirectoryTestID(1)
+	value, presented := "private wording", "safe wording"
+	for _, name := range []string{"exact", "denied", "crossed scope", "wrong row", "missing proof", "ambiguous", "paged", "transient"} {
+		t.Run(name, func(t *testing.T) {
+			page := backend.GoalDirectoryPage{Scope: "scope_one", Goals: goalDirectoryTestPage(1, 0)}
+			fixture := &goalDirectoryFixture{want: identity, objective: &backend.GoalDirectorySelectedObjective{
+				Scope: page.Scope, ID: goal, Value: &value,
+			}}
+			want := http.StatusOK
+			switch name {
+			case "denied":
+				want = http.StatusForbidden
+			case "crossed scope":
+				fixture.objective.Scope = "crossed"
+				want = http.StatusBadGateway
+			case "wrong row":
+				fixture.objective.ID = goalDirectoryTestID(2)
+				want = http.StatusBadGateway
+			case "missing proof":
+				fixture.objective = nil
+				want = http.StatusBadGateway
+			case "ambiguous":
+				page.Goals = goalDirectoryTestPage(2, 0)
+				fixture.objective = nil
+			case "paged":
+				next := backend.GoalDirectoryContinuation("next_cut")
+				page.Goals, page.Next = goalDirectoryTestPage(64, 0), &next
+				fixture.objective = nil
+			case "transient":
+				fixture.pageErr = backend.ErrGoalUnavailable
+				want = http.StatusServiceUnavailable
+			}
+			fixture.pages = map[backend.GoalDirectoryContinuation]backend.GoalDirectoryPage{"": page}
+			presentCalls := 0
+			handler, _ := goalDirectoryHandler(t, fixture, func(_ context.Context, got backend.Identity, scope backend.GoalDirectoryScope,
+				id string, field backend.GoalDirectoryField, raw *string,
+			) (*string, error) {
+				presentCalls++
+				if got != identity || scope != page.Scope || id != goal || field != backend.GoalDirectoryObjective || raw == nil || *raw != value {
+					t.Fatal("presentation detached from the selected page")
+				}
+				if name == "denied" {
+					return nil, errors.New("private diagnosis")
+				}
+				return &presented, nil
+			})
+			reply := goalRequest(handler, http.MethodGet, "goal?view=directory&accounting=true&objective=auto", "")
+			if reply.Code != want || strings.Contains(reply.Body.String(), value) || strings.Contains(reply.Body.String(), "private diagnosis") ||
+				fixture.objectiveCalls != 1 || fixture.pageCalls != 0 || fixture.fieldCalls != 0 {
+				t.Fatalf("status/body or independent reads: %d %s", reply.Code, reply.Body.String())
+			}
+			wantPresentation := name == "exact" || name == "denied"
+			if wantPresentation != (presentCalls == 1) {
+				t.Fatalf("presentations = %d", presentCalls)
+			}
+			if name == "exact" && !strings.Contains(reply.Body.String(), `"objective":{"scope":"scope_one","id":"`+goal+`","field":"objective","value":"safe wording"}`) {
+				t.Fatalf("wrong embedded objective: %s", reply.Body.String())
+			}
+			if (name == "paged" || name == "ambiguous") && !strings.Contains(reply.Body.String(), `"objective":null`) {
+				t.Fatalf("ambiguous response: %s", reply.Body.String())
+			}
+		})
+	}
+	for _, query := range []string{
+		"view=directory&objective=auto",
+		"view=directory&accounting=true&objective=all",
+		"view=directory&accounting=true&objective=auto&cursor=next",
+		"view=directory&accounting=true&objective=auto&objective=auto",
+	} {
+		if _, ok := parseGoalDirectoryRequest(httptest.NewRequest("GET", "/goal?"+query, nil)); ok {
+			t.Fatalf("invalid query accepted: %s", query)
 		}
 	}
 }

@@ -69,6 +69,18 @@ function renderGoalDetails(get, goal) {
 
 const directoryFields = {objective: "Objective", blocker: "Blocker", wait_for: "Waiting for"};
 
+function unfinishedGoal(row) {
+  return !["completed", "cancelled", "replaced"].includes(row.status);
+}
+
+export function automaticGoalSelection(page) {
+  if (!page || page.next !== null) return null;
+  const unfinished = page.goals.filter(unfinishedGoal);
+  const active = unfinished.filter(row => row.status === "active");
+  return active.length === 1 ? active[0] :
+    unfinished.length === 1 ? unfinished[0] : page.goals.length === 1 ? page.goals[0] : null;
+}
+
 function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
   const strip = get("strip"), dialog = get("dialog"), closeButton = get("close");
   if (typeof directory.goalPage !== "function") { strip.hidden = true; return; }
@@ -382,9 +394,6 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
     void read({selection: {scope: page.scope, id: row.id, field: "objective"}, preview: true, recovery, focus, resume, message});
     return true;
   }
-  function unfinishedGoal(row) {
-    return !["completed", "cancelled", "replaced"].includes(row.status);
-  }
   function clearSavedNames() {
     browsing?.abort();
     browsing = null;
@@ -483,7 +492,7 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
       if (browsing === controller) browsing = null;
     }
   }
-  function showPage(result, cursor) {
+  function showPage(result, cursor, {openSaved = true} = {}) {
     if (!selectedDetails) clearSavedNames();
     const previousScope = page?.scope;
     page = result;
@@ -512,16 +521,15 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
       const desired = staleGoalID || preferredID || selectedID;
       const unfinished = rows.filter(unfinishedGoal);
       const active = unfinished.filter(row => row.status === "active");
-      const only = active.length === 1 ? active[0] :
-        unfinished.length === 1 ? unfinished[0] : rows.length === 1 ? rows[0] : null;
+      const only = automaticGoalSelection(result);
       const previousID = selectedID;
       selectedID = rows.some(row => row.id === desired) ? desired :
-        !desired && !continuation && result?.next == null ? only?.id ?? "" : "";
+        !desired && !continuation ? only?.id ?? "" : "";
       if (selectedID === staleGoalID) staleGoalID = "";
       if (blockedDetails && (previousID !== selectedID || chosen()?.status !== "blocked")) blockedDetails.open = false;
       if (!result) {
         savedGoals.open = false;
-      } else if (!selectedID) {
+      } else if (!selectedID && openSaved) {
         savedGoals.open = true;
       }
       if (!result || previousScope !== result.scope) clearSavedNames();
@@ -589,7 +597,7 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
   // The negotiated client validates structure and owns the read deadline.
   // Keep the initiating page, cut and field attached to this dialog read.
   async function read({cursor, selection, message = "", preview = false, initial = false, recovery = false, focus,
-    editDraft, resume} = {}) {
+    editDraft, resume, openSaved = true} = {}) {
     if (!dialog.open || !available() || pending || changing) return;
     if (selection && reloadNeeded) return;
     if (selection && !fieldAllowed()) { controls(); return; }
@@ -615,7 +623,7 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
         (preview || selectedDetails || field.value === selection.field));
     const unavailable = error => goalDirectoryReadDeadlines.has(error) ||
       error.status === 503 && error.code === "goal_unavailable";
-    let loadedPage = false, refresh = false;
+    let loadedPage = false, loadedObjective = false, withObjective = false, refresh = false;
     try {
       let result;
       if (selection) {
@@ -628,10 +636,14 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
       } else {
         const options = {cursor, signal, ...(directory.accounting === true ? {accounting: true} : {})};
         try {
-          result = await directory.goalPage(options);
+          withObjective = initial && selectedDetails && directory.accounting === true &&
+            !preferredID && !selectedID && !editing && typeof directory.goalPageWithObjective === "function" && fieldAllowed();
+          if (withObjective) openSaved = false;
+          result = await (withObjective ? directory.goalPageWithObjective({signal}) : directory.goalPage(options));
         } catch (error) {
           if (!selectedDetails || !(recovery || initial) || !unavailable(error) ||
               !current() || !available()) throw error;
+          withObjective = false;
           result = await directory.goalPage(options);
         }
       }
@@ -676,8 +688,16 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
             confirmedObjective = null;
           }
         }
-        showPage(result, cursor);
+        showPage(result, cursor, {openSaved});
         loadedPage = true;
+        const row = chosen(), field = result.objective;
+        if (withObjective && field && row?.id === field.id && result.scope === field.scope &&
+            field.field === "objective" && typeof field.value === "string" && field.value && fieldAllowed()) {
+          confirmedObjective = {scope: field.scope, id: row.id, revision: row.revision, value: field.value};
+          setSavedName(row.id, field.value);
+          showObjective();
+          loadedObjective = true;
+        }
         const notice = typeof message === "function" ? message(result) : message;
         feedback(notice || (cursor === undefined && !result.goals.length ? "No goal set" : ""));
         if (!selectedDetails || initial) dialog.scrollTop = 0;
@@ -745,12 +765,12 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
       if (pending === request) {
         pending = null;
         controls();
-        if (refresh) void read({recovery: true, message, focus, editDraft, resume});
+        if (refresh) void read({recovery: true, message, focus, editDraft, resume, openSaved});
         else if (loadedPage && editDraft && editing === editDraft && chosen()?.id === editDraft.id &&
             directoryActionAvailable("edit", chosen()) && canWrite() && canEdit()) {
           void editSelected({refreshed: true});
         } else {
-          const readingObjective = loadedPage && readSelectedObjective({recovery, focus, resume, message});
+          const readingObjective = loadedPage && !loadedObjective && readSelectedObjective({recovery, focus, resume, message});
           if (!readingObjective && available() && dialog.open) restoreGoalFocus(focus);
           if (savedGoals && (loadedPage || selectedObjective)) void readSavedNames({recovery});
         }
