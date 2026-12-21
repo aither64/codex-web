@@ -1030,6 +1030,9 @@ func NewWithOptions(socket string, options ClientOptions) *Client {
 }
 
 func (c *Client) Ensure(ctx context.Context) error {
+	if _, guarded := ctx.Value(readyReadKey{}).(readyReadScope); guarded {
+		return errReadyReadOperation
+	}
 	c.ensureMu.Lock()
 	defer c.ensureMu.Unlock()
 	c.connectionMu.Lock()
@@ -1157,17 +1160,25 @@ func (c *Client) requestWithAdmission(ctx context.Context, method string, params
 			requestErr = fmt.Errorf("%w: %w", requestErr, cause)
 		}
 	}()
-	if c.options.ObserverOnly {
-		switch method {
-		case "project/read", "thread/read", "thread/turns/list", "thread/items/list", "thread/list", "thread/loaded/list", "thread/queue/list", "thread/goal/get":
-		default:
-			return errors.New("observer client cannot mutate or answer a thread")
-		}
+	if scope, guarded := ctx.Value(readyReadKey{}).(readyReadScope); guarded {
+		return c.requestConnectedAdmission(ctx, scope.generation, method, params, result, admit)
+	}
+	if c.options.ObserverOnly && !nativeReadMethod(method) {
+		return errors.New("observer client cannot mutate or answer a thread")
 	}
 	if err := c.Ensure(ctx); err != nil {
 		return err
 	}
 	return c.requestConnectedAdmission(ctx, 0, method, params, result, admit)
+}
+
+func nativeReadMethod(method string) bool {
+	switch method {
+	case "project/read", "thread/read", "thread/turns/list", "thread/items/list", "thread/list", "thread/loaded/list", "thread/queue/list", "thread/goal/get":
+		return true
+	default:
+		return false
+	}
 }
 
 func (c *Client) requestConnected(ctx context.Context, method string, params any, result any) error {
@@ -1179,6 +1190,15 @@ func (c *Client) requestConnectedGeneration(ctx context.Context, expectedGenerat
 }
 
 func (c *Client) requestConnectedAdmission(ctx context.Context, expectedGeneration uint64, method string, params any, result any, admit func() error) error {
+	if scope, guarded := ctx.Value(readyReadKey{}).(readyReadScope); guarded {
+		if !nativeReadMethod(method) || admit != nil {
+			return errReadyReadOperation
+		}
+		if scope.client != c || scope.generation == 0 || expectedGeneration != 0 && expectedGeneration != scope.generation {
+			return &TransportError{Err: errConnectionChanged}
+		}
+		expectedGeneration = scope.generation
+	}
 	c.connectionMu.Lock()
 	if c.observerFrozen {
 		c.connectionMu.Unlock()
@@ -1306,6 +1326,9 @@ func (c *Client) writeOn(ctx context.Context, connection *websocket.Conn, genera
 // A claim can wait behind other writes. Validate it after acquiring writeMu and
 // keep retirement/admission serialized until the response has been written.
 func (c *Client) writeOffer(ctx context.Context, connection *websocket.Conn, generation uint64, data []byte, offer *PendingRequest) error {
+	if _, guarded := ctx.Value(readyReadKey{}).(readyReadScope); guarded {
+		return errReadyReadOperation
+	}
 	return c.writeOfferAdmission(ctx, connection, generation, data, offer, nil)
 }
 
@@ -1776,6 +1799,9 @@ func (c *Client) detachConnectionLocked(generation uint64, cause error) {
 }
 
 func (c *Client) Subscribe(ctx context.Context, threadID string) (<-chan struct{}, func(), error) {
+	if _, guarded := ctx.Value(readyReadKey{}).(readyReadScope); guarded {
+		return nil, nil, errReadyReadOperation
+	}
 	if err := c.options.ActivityRecorder.retain(ctx, threadID, true); err != nil {
 		return nil, nil, err
 	}
@@ -1889,6 +1915,9 @@ func (c *Client) restoreWatched() {
 // connection. It never adds a watch or bypasses AllowImplicitResume. Applications
 // call it after a scoped native close/reopen, once their execution fence opens.
 func (c *Client) RefreshThreadSubscription(ctx context.Context, thread string) error {
+	if _, guarded := ctx.Value(readyReadKey{}).(readyReadScope); guarded {
+		return errReadyReadOperation
+	}
 	c.watchedMu.Lock()
 	watched := c.watched[thread] > 0
 	delete(c.watchedGeneration, thread)
@@ -2308,7 +2337,7 @@ func (c *Client) finishResponse(ctx context.Context, request PendingRequest, res
 		if errors.As(err, &responseError) {
 			return err
 		}
-		return &PromptResponseError{Code: "prompt_transport", NotSent: errors.Is(err, errConnectionChanged), Err: err}
+		return &PromptResponseError{Code: "prompt_transport", NotSent: errors.Is(err, errConnectionChanged) || errors.Is(err, errReadyReadOperation), Err: err}
 	}
 	c.broadcast(requestThreadID(request))
 	c.prunePendingRevision(requestThreadID(request))
@@ -5526,6 +5555,31 @@ func (c *Client) Send(
 	)
 }
 
+type readyReadKey struct{}
+
+var errReadyReadOperation = errors.New("ready read context permits only native reads")
+
+type readyReadScope struct {
+	client     *Client
+	generation uint64
+}
+
+// ReadyReadContext binds verification and receipt reads to this ready
+// connection generation. An unavailable connection can still serve local
+// receipts. This context permits only read RPCs on the captured generation.
+// It cannot initialize a connection, change subscriptions or answer prompts.
+func (c *Client) ReadyReadContext() func(context.Context) context.Context {
+	c.connectionMu.Lock()
+	defer c.connectionMu.Unlock()
+	scope := readyReadScope{client: c}
+	if c.connection != nil && c.ready == c.generation && !c.closed && !c.observerFrozen {
+		scope.generation = c.generation
+	}
+	return func(ctx context.Context) context.Context {
+		return context.WithValue(ctx, readyReadKey{}, scope)
+	}
+}
+
 // SendWithOptions submits a client-correlated message with optional App Server
 // turn settings. Model and ReasoningEffort are sent only when this call starts
 // an idle turn. AdditionalContext is valid for both turn/start and turn/steer,
@@ -5535,6 +5589,9 @@ func (c *Client) SendWithOptions(
 	ctx context.Context, threadID, text, clientUserMessageID, actionContext string,
 	options TurnOptions,
 ) (receipt SendReceipt, err error) {
+	if _, guarded := ctx.Value(readyReadKey{}).(readyReadScope); guarded {
+		return SendReceipt{}, errors.New("ready read context cannot send")
+	}
 	ctx = context.WithValue(ctx, deliveryIdentityKey{}, deliveryIdentity{threadID, clientUserMessageID})
 	started := time.Now()
 	defer func() { c.observeDelivery(ctx, "send", started, err) }()
