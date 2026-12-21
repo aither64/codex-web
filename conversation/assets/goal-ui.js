@@ -641,8 +641,14 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
           if (withObjective) openSaved = false;
           result = await (withObjective ? directory.goalPageWithObjective({signal}) : directory.goalPage(options));
         } catch (error) {
-          if (!selectedDetails || !(recovery || initial) || !unavailable(error) ||
-              !current() || !available()) throw error;
+          const fieldDenied = withObjective && error.status === 403 && error.code === "goal_field_denied";
+          if (!current() || !available() ||
+              !(fieldDenied || selectedDetails && (recovery || initial) && unavailable(error))) throw error;
+          if (fieldDenied) {
+            editRetired = true;
+            retireField();
+            recovery = true;
+          }
           withObjective = false;
           result = await directory.goalPage(options);
         }

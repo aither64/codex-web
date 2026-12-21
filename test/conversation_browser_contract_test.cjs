@@ -1100,6 +1100,7 @@ class MemoryStorage {
             }
             if (step === "unavailable") return present({code: "goal_unavailable"}, 503);
             if (step === "untyped") return present({code: "other"}, 503);
+            if (step === "field-denied") return present({code: "goal_field_denied"}, 403);
             if (step === "denied") return present({code: "denied"}, 403);
             if (step === "abort") throw new DOMException("Conversation request timed out", "AbortError");
             if (step === "stale") {
@@ -1113,6 +1114,7 @@ class MemoryStorage {
             selectedDetails, accounting: true, goalPage: client.goalPage, goalField: client.goalField,
             goalPageWithObjective: resumeReadback.combined ? client.goalPageWithObjective : undefined,
             canReadField: () => fieldRight, canWrite: () => true, mutateGoalDirectory: client.mutateGoalDirectory,
+            readEditObjective: resumeReadback.combined ? client.goalField : undefined, canEditObjective: () => true,
           }});
           get("strip").click();
           return {calls, get, root, view, loseScope() { current = false; view.refreshAccess(); },
@@ -1238,6 +1240,32 @@ class MemoryStorage {
         assert.deepEqual(kinds(ambiguousFallback), ["combined", "page"]);
         assert(ambiguousFallback.get("objective").hidden);
         ambiguousFallback.view.invalidate();
+
+        for (const outcome of [null, "denied", "unavailable", "stale", "close"]) {
+          const fieldRefusal = mountCold({combined: ["field-denied"],
+            page: [outcome === "close" ? "body" : outcome]}, true, {combined: true});
+          await tick();
+          assert.deepEqual(kinds(fieldRefusal), ["combined", "page"]);
+          assert.equal(new URL(fieldRefusal.calls[1].path, "https://example.test").search,
+            "?view=directory&accounting=true");
+          assert(fieldRefusal.get("objective").hidden);
+          if (outcome === null) {
+            assert(fieldRefusal.get("dialog").open);
+            assert.equal(fieldRefusal.get("state").textContent, "Blocked");
+            assert.equal(fieldRefusal.get("resume").disabled, false);
+            assert(fieldRefusal.get("edit").hidden);
+          }
+          if (outcome === "denied") assert(!fieldRefusal.get("dialog").open);
+          if (outcome === "close") {
+            fieldRefusal.get("close").click();
+            fieldRefusal.calls[1].release();
+            await tick();
+            assert(!fieldRefusal.get("dialog").open);
+            assert(fieldRefusal.get("objective").hidden);
+          }
+          assert.deepEqual(kinds(fieldRefusal), ["combined", "page"]);
+          fieldRefusal.view.invalidate();
+        }
 
         const heldResume = mountCold({write: ["body"], page: [null, "body"], objective: [null, "body"]},
           true, {advance: true});
