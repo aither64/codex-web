@@ -794,6 +794,10 @@ class MemoryStorage {
         }
         before(...nodes) { for (const node of nodes) this.parentElement.insertBefore(node, this); }
         after(node) { this.parentElement.insertBefore(node, this.parentElement.children[this.parentElement.children.indexOf(this) + 1]); }
+        get firstElementChild() { return this.children[0] ?? null; }
+        get nextElementSibling() {
+          return this.parentElement?.children[this.parentElement.children.indexOf(this) + 1] ?? null;
+        }
         contains(node) { return this.descendants().includes(node); }
         focus() { document.activeElement = this; }
         removeAttribute(name) { delete this.attributes[name]; }
@@ -809,14 +813,26 @@ class MemoryStorage {
         "budget-default-hint", "edit", "save", "edit-cancel", "pause", "resume", "clear", "idle-hint"]) {
         const element = new GoalElement(name);
         elements.set(name, element);
-        root.append(element);
       }
       const get = name => elements.get(name);
+      root.append(get("strip"), get("set"), get("dialog"));
+      for (const [name, node] of elements) {
+        if (!["strip", "set", "dialog"].includes(name)) get("dialog").append(node);
+      }
       const defaultBudget = Object.assign(new GoalElement("option"), {value: "default", textContent: "Default (recommended)"});
       get("budget-mode").append(defaultBudget);
-      actions.append(get("edit"), get("pause"), get("resume"), get("clear"), get("close"));
-      root.append(actions);
+      actions.append(get("edit-cancel"), get("save"), get("edit"), get("pause"), get("resume"), get("clear"), get("close"));
+      get("dialog").append(actions);
       return {document, root, get};
+    }
+    const entries = root => root.descendants().filter(node => node.className === "codex-goal-entry");
+    const entryValue = (entry, label) => entry?.descendants().find(node =>
+      node.name === "dt" && node.textContent === label)?.nextElementSibling;
+    function entryGet(entry, name) {
+      if (name === "objective") return entry?.children[1];
+      if (name === "state") return entryValue(entry, "Status");
+      if (name === "details") return entryValue(entry, "Status")?.parentElement;
+      return entry?.descendants().find(node => node.name === "button" && node.textContent.toLowerCase() === name);
     }
     const id = directoryRows[0].id, otherID = directoryRows[1].id;
     const writes = [], reads = [];
@@ -976,12 +992,12 @@ class MemoryStorage {
     {
       const {document, root, get} = createGoalControls();
       const changes = [], editReads = [];
-      let wordAvailable = false, mayRead = true, editProof = otherID;
+      let mayRead = true, editProof = otherID;
       let scope = "pause_scope";
       const rows = [directoryRows[0], directoryRows[1]].map(row => ({...row, status: "active", locked: false}));
       const goalField = async ({scope, id: goalID, field}) => {
-        if (goalID === id && !wordAvailable) throw Object.assign(new Error(), {status: 503, code: "goal_unavailable"});
-        return {scope, id: goalID, field, value: goalID === id ? "Recovered objective" : "Another objective"};
+        if (goalID === id) throw Object.assign(new Error(), {status: 503, code: "goal_unavailable"});
+        return {scope, id: goalID, field, value: "Another objective"};
       };
       const view = mountGoalView({document, isCurrent: () => true, directory: {
         selectedDetails: true, goalPage: async () => ({scope, goals: rows, next: null}),
@@ -998,46 +1014,302 @@ class MemoryStorage {
           return {scope, id: change.id};
         },
       }});
-      const find = text => root.descendants().find(node => node.textContent === text);
-      const saved = find("Saved goals").parentElement;
       get("strip").click();
       await tick();
-      assert.equal(saved.hidden, false, "multiple current goals display their verified names on entry");
-      assert.equal(saved.open, true, "multiple current goals open the goal choices");
-      assert.equal(find("Reload goals"), undefined);
-      const unnamed = find("Saved goal");
-      assert.equal(unnamed?.name, "button", "the failed optional read retains the verified choice");
-      assert.equal(find("Another objective")?.name, "button");
-      assert.equal(get("pause").hidden, true, "multiple current goals still require an explicit choice");
-      assert(!root.descendants().some(node => node.textContent === id || node.textContent === otherID));
-      unnamed.click();
-      await tick();
-      assert.equal(get("state").textContent, "Active");
-      assert.equal(get("objective").hidden, true);
-      assert.equal(get("pause").hidden, false);
-      assert.equal(get("pause").disabled, false);
-      get("edit").click();
+      const [first, second] = entries(root);
+      const control = name => entryGet(first, name);
+      assert.equal(control("state").textContent, "Active");
+      assert.equal(control("objective").textContent, "Couldn’t load the objective.");
+      assert.equal(entryGet(second, "objective").textContent, "Another objective");
+      assert.equal(entryGet(second, "objective").name, "p");
+      assert(!root.descendants().some(node => [id, otherID, "Reload goals", "Saved goals"].includes(node.textContent)));
+      assert.equal(control("pause").hidden, false);
+      assert.equal(control("pause").disabled, false);
+      control("edit").click();
       await tick();
       assert.deepEqual(editReads, [{scope, id, field: "objective"}]);
       assert.equal(get("edit-form").hidden, true, "Edit still rejects the wrong goal proof");
       editProof = id;
-      get("edit").click();
+      control("edit").click();
       await tick();
       assert.equal(get("draft").value, "Full editing objective");
       get("edit-cancel").click();
-      wordAvailable = true;
-      find("Another objective").click();
-      unnamed.click();
-      await tick();
-      assert.equal(get("objective").textContent, "Recovered objective", "explicit selection reads the objective again");
       mayRead = false;
       view.refreshAccess();
-      assert.equal(unnamed.textContent, "Saved goal");
-      assert.equal(get("pause").disabled, false);
-      get("pause").click();
+      assert(entryGet(second, "objective").hidden);
+      assert.equal(control("pause").disabled, false);
+      control("pause").click();
       await tick();
       assert.deepEqual(changes, [{scope: "pause_scope", action: "pause", id}]);
-      assert.equal(get("state").textContent, "Paused");
+      assert.equal(control("state").textContent, "Paused");
+    }
+
+    // Both rows are actionable before their literals arrive. Crossing replies
+    // after a write cannot rebind the fresh, reordered page to an old cut.
+    {
+      const {document, root, get} = createGoalControls();
+      const calls = [], writes = [];
+      const objectives = ["Review the fixture output\n".repeat(35), "Verify the next fixture step\n".repeat(40)];
+      const rows = [id, otherID].map(id => ({...directoryRows[0], id, status: "blocked", locked: false, parent: null, replacedBy: null}));
+      let updated = false, busy = true, fieldGrant = true, pageReads = 0;
+      const client = createConversationClient({id: "opaque", fetch: async (path, options) => {
+        const query = new URL(path, "https://example.test").searchParams;
+        if (options.method === "POST") {
+          writes.push(JSON.parse(options.body));
+          updated = true;
+          return present({scope: "receipt", id: otherID});
+        }
+        const scope = updated ? "next_cut" : "first_cut";
+        const field = query.get("field");
+        if (!field) {
+          pageReads++;
+          if (!updated) {
+            assert.equal(query.get("objective"), "auto");
+            return present({scope, goals: rows, next: null, objective: null});
+          }
+          assert(!query.has("objective"));
+          return present({scope, goals: [{...rows[1], status: "active"}, rows[0]], next: null});
+        }
+        assert.equal(query.get("scope"), scope);
+        const addressed = query.get("id"), {promise, resolve} = Promise.withResolvers();
+        const call = {field, addressed, scope, signal: options.signal,
+          answer(value) { resolve(present({scope, id: addressed, field, value})); }};
+        calls.push(call);
+        return promise;
+      }});
+      const view = mountGoalView({document, isCurrent: () => true, directory: {
+        selectedDetails: true, accounting: true, isWorking: () => busy, canWrite: () => true,
+        canReadField: () => fieldGrant, goalPage: client.goalPage, goalPageWithObjective: client.goalPageWithObjective,
+        goalField: client.goalField, mutateGoalDirectory: client.mutateGoalDirectory,
+      }});
+      get("strip").click();
+      await tick();
+      const [first, second] = entries(root);
+      const scrollport = get("dialog").children.find(node => node.className === "codex-goal-scrollport");
+      assert(scrollport?.contains(first) && scrollport.contains(second));
+      assert.equal(get("close").parentElement.parentElement, get("dialog"));
+      assert(!scrollport.contains(get("close")));
+      assert(!scrollport.contains(get("save")));
+      const resume = entryGet(second, "resume");
+      assert.deepEqual(calls.map(call => [call.addressed, call.field]), [[id, "objective"], [otherID, "objective"]]);
+      assert.equal(entryGet(first, "state").textContent, "Blocked");
+      assert.equal(entryGet(second, "state").textContent, "Blocked");
+      assert.equal(resume.hidden, false);
+      assert.equal(resume.disabled, true);
+      assert(second.descendants().some(node => node.textContent === "The lead is working. You can resume this goal when the turn ends."));
+      resume.click();
+      assert.equal(writes.length, 0);
+      busy = false;
+      view.refreshAccess();
+      assert.equal(resume.disabled, false, "both objective reads still pending");
+      assert.equal(entryGet(second, "objective").textContent, "Loading objective…");
+      calls[1].answer(objectives[1]);
+      await tick();
+      assert.equal(entryGet(second, "objective").textContent, objectives[1]);
+      assert.equal(entryGet(first, "objective").textContent, "Loading objective…");
+      assert.equal(calls[2].field, "blocker");
+      calls[0].answer(objectives[0]);
+      await tick();
+      assert.equal(entryGet(first, "objective").textContent, objectives[0]);
+      assert.equal(calls[3].field, "blocker");
+      calls[3].answer("Second goal’s blocker");
+      await tick();
+      assert.equal(entryValue(second, "Blocker").textContent, "Second goal’s blocker");
+      assert.equal(calls[4].field, "wait_for");
+      calls[4].answer(null);
+      await tick();
+      assert(entryValue(first, "Waiting for").parentElement.hidden);
+      assert.equal(calls[5].field, "wait_for");
+      calls[2].answer("First goal’s blocker");
+      await tick();
+      assert.equal(entryValue(first, "Blocker").textContent, "First goal’s blocker");
+      assert.equal(entryValue(second, "Blocker").textContent, "Second goal’s blocker");
+      scrollport.scrollTop = 137;
+      resume.click();
+      resume.click();
+      await tick();
+      assert.deepEqual(writes, [{scope: "first_cut", action: "resume", id: otherID}]);
+      assert.equal(pageReads, 2);
+      assert(calls[2].signal.aborted && calls[5].signal.aborted);
+      assert.deepEqual(entries(root), [second, first]);
+      assert.equal(scrollport.scrollTop, 137, "the fresh directory preserves the dialog body position");
+      assert.deepEqual(second.children.slice(1, 5).map(node => node.className),
+        ["goal-text", "codex-goal-entry-summary", "codex-goal-entry-details", "codex-goal-entry-accounting"]);
+      assert.equal(entryGet(second, "state").textContent, "Active");
+      assert.equal(entryGet(second, "objective").textContent, objectives[1]);
+      assert.equal(get("status").textContent, "Goal resumed.");
+      calls[5].answer("Old cut waiting reason");
+      await tick();
+      assert(!root.descendants().some(node => /Old cut/.test(node.textContent)));
+      fieldGrant = false;
+      view.refreshAccess();
+      for (const call of calls.filter(call => call.scope === "next_cut")) call.answer("Withdrawn literal");
+      await tick();
+      assert(entryGet(second, "objective").hidden);
+      assert(!root.descendants().some(node => node.textContent === "Withdrawn literal"));
+      assert.deepEqual(writes, [{scope: "first_cut", action: "resume", id: otherID}]);
+      view.invalidate();
+    }
+
+    // A recovered directory still needs its display fields after the exact
+    // Edit base settles or is cancelled. Neither path retries the stale write.
+    for (const outcome of ["settled", "cancelled", "withdrawn"]) {
+      const {document, root, get} = createGoalControls();
+      const rows = [id, otherID].map(id => ({...directoryRows[0], id, status: "blocked", locked: false, parent: null, replacedBy: null}));
+      const displayReads = [], editReads = [], writes = [];
+      const held = Promise.withResolvers();
+      let pageReads = 0, fieldRight = true, working = false;
+      const view = mountGoalView({document, isCurrent: () => true, directory: {
+        selectedDetails: true, accounting: true, isWorking: () => working, canWrite: () => true,
+        canReadField: () => fieldRight, canEditObjective: () => fieldRight,
+        goalPage: async () => {
+          pageReads++;
+          if (pageReads === 2 || pageReads === 3) throw Object.assign(new Error(), {status: 503, code: "goal_unavailable"});
+          return {scope: pageReads === 1 ? "old_edit" : "new_edit", goals: rows, next: null};
+        },
+        goalField: async ({scope, id, field}) => {
+          displayReads.push({scope, id, field});
+          return {scope, id, field, value: `${scope} ${id === otherID ? "second" : "first"} ${field}`};
+        },
+        readEditObjective: async request => {
+          editReads.push(request);
+          if (request.scope === "new_edit") return held.promise;
+          return {...request, value: "Original editable objective"};
+        },
+        mutateGoalDirectory: async change => {
+          writes.push(change);
+          throw Object.assign(new Error(), {status: 409, code: "goal_stale"});
+        },
+      }});
+      get("strip").click();
+      await tick();
+      const [first, second] = entries(root);
+      const edit = entryGet(second, "edit");
+      edit.click();
+      await tick();
+      get("draft").value = "Keep this dirty draft";
+      get("draft").listeners.get("input")();
+      get("budget-mode").value = "custom";
+      get("budget-mode").listeners.get("change")();
+      get("budget-draft").value = "900";
+      get("budget-draft").listeners.get("input")();
+      get("edit-form").listeners.get("submit")({preventDefault() {}});
+      await tick();
+      assert.equal(pageReads, 3, "the automatic directory recovery exhausts the existing retry");
+      assert(get("save").disabled);
+      assert.equal(get("draft").value, "Keep this dirty draft");
+      assert.equal(get("budget-draft").value, "900");
+      edit.click();
+      await tick();
+      assert.equal(pageReads, 4);
+      const retry = editReads[1];
+      assert.equal(retry.scope, "new_edit");
+      assert.equal(retry.id, otherID);
+      assert.equal(displayReads.filter(read => read.scope === "new_edit").length, 0, "the exact recovered Edit base goes first");
+      if (outcome === "cancelled") get("edit-cancel").click();
+      if (outcome === "withdrawn") { fieldRight = false; view.refreshAccess(); }
+      if (outcome !== "settled") {
+        assert(retry.signal.aborted);
+        await tick();
+        if (outcome === "cancelled") assert.equal(entryGet(first, "objective").textContent, "new_edit first objective",
+          "Cancel must resume the current page queue without waiting for a late reply");
+      }
+      held.resolve({...retry, value: "Verified new edit base"});
+      await tick();
+      if (outcome === "settled") {
+        assert.equal(get("draft").value, "Keep this dirty draft");
+        assert.equal(get("budget-draft").value, "900");
+        assert.equal(get("save").disabled, false);
+        assert.equal(entryGet(first, "objective").textContent, "new_edit first objective",
+          "the recovered directory must restart its display queue after the exact Edit base settles");
+        working = true;
+        view.refreshAccess();
+        assert(get("save").disabled);
+        assert(!get("idle-hint").hidden, "a disabled draft Save explains current Activity");
+        assert.equal(get("idle-hint").parentElement, get("save").parentElement.parentElement);
+        working = false;
+        view.refreshAccess();
+        assert.equal(get("save").disabled, false);
+        assert(get("idle-hint").hidden);
+        get("edit-cancel").click();
+      }
+      assert(get("dialog").open);
+      assert.deepEqual(entries(root), [first, second]);
+      assert.equal(get("draft").value, "");
+      assert.deepEqual(writes, [{scope: "old_edit", action: "edit", id: otherID, objective: "Keep this dirty draft", tokenBudget: 900}]);
+      const recovered = displayReads.filter(read => read.scope === "new_edit");
+      if (outcome === "withdrawn") {
+        assert.deepEqual(recovered, []);
+        assert(entryGet(first, "objective").hidden && entryGet(second, "objective").hidden);
+      } else {
+        assert.equal(entryGet(first, "objective").textContent, "new_edit first objective");
+        assert.equal(entryGet(second, "objective").textContent,
+          outcome === "settled" ? "Verified new edit base" : "new_edit second objective");
+        for (const [entry, label] of [[first, "first"], [second, "second"]]) {
+          assert.equal(entryValue(entry, "Blocker").textContent, `new_edit ${label} blocker`);
+          assert.equal(entryValue(entry, "Waiting for").textContent, `new_edit ${label} wait_for`);
+        }
+        assert.equal(recovered.length, outcome === "settled" ? 5 : 6);
+        assert.equal(new Set(recovered.map(read => `${read.id}:${read.field}`)).size, recovered.length);
+      }
+      view.invalidate();
+    }
+
+    // A stale sibling reply still fences an ordinary held Edit before its old
+    // exact-cut base can attach to a draft.
+    {
+      const {document, root, get} = createGoalControls();
+      const rows = [id, otherID].map(id => ({...directoryRows[0], id, status: "blocked", locked: false, parent: null, replacedBy: null}));
+      const sibling = Promise.withResolvers(), heldEdit = Promise.withResolvers();
+      let pageReads = 0, editRequest;
+      const view = mountGoalView({document, isCurrent: () => true, directory: {
+        selectedDetails: true, canReadField: () => true, canEditObjective: () => true, canWrite: () => true,
+        goalPage: async () => ({scope: ++pageReads === 1 ? "old_sibling" : "new_sibling", goals: rows, next: null}),
+        goalField: async ({scope, id, field}) => {
+          if (scope === "old_sibling" && id === otherID && field === "objective") return sibling.promise;
+          return {scope, id, field, value: scope};
+        },
+        readEditObjective: async request => { editRequest = request; return heldEdit.promise; },
+        mutateGoalDirectory: async () => assert.fail("stale reads must never write"),
+      }});
+      get("strip").click();
+      await tick();
+      const first = entries(root)[0];
+      entryGet(first, "edit").click();
+      await tick();
+      assert.equal(editRequest.scope, "old_sibling");
+      sibling.reject(Object.assign(new Error(), {status: 409, code: "goal_stale"}));
+      await tick();
+      assert(editRequest.signal.aborted);
+      assert.equal(pageReads, 2);
+      heldEdit.resolve({...editRequest, value: "Late edit base"});
+      await tick();
+      assert.equal(get("draft").value, "");
+      assert(get("edit-form").hidden);
+      assert.equal(entryGet(first, "objective").textContent, "new_sibling");
+      assert(get("dialog").open);
+      view.invalidate();
+    }
+
+    // A verified empty page explains Set goal's ordinary Activity gate.
+    {
+      const {document, get} = createGoalControls();
+      let working = true;
+      const view = mountGoalView({document, isCurrent: () => true, directory: {
+        selectedDetails: true, isWorking: () => working, canWrite: () => true,
+        goalPage: async () => ({scope: "empty_goals", goals: [], next: null}),
+        mutateGoalDirectory: async () => assert.fail("Activity must never trigger a write"),
+      }});
+      get("strip").click();
+      await tick();
+      assert(!get("set").hidden && get("set").disabled);
+      assert(!get("idle-hint").hidden, "a disabled Set goal explains current Activity on an empty page");
+      assert.equal(get("idle-hint").textContent, "Wait for the current turn to finish before changing the goal.");
+      assert.equal(get("idle-hint").parentElement, get("set").parentElement.parentElement);
+      working = false;
+      view.refreshAccess();
+      assert(!get("set").disabled && get("idle-hint").hidden);
+      view.invalidate();
     }
 
     // Deadline recovery uses the real client while the dialog owns the read.
@@ -1050,6 +1322,16 @@ class MemoryStorage {
           const {document, root, get} = createGoalControls();
           const calls = [];
           let current = true, fieldRight = true, revised = false, advanced = false, fieldBecameStale = false;
+          let fieldIDs = [id];
+          let observed = 0;
+          document.defaultView = Object.assign(new EventTarget(), {IntersectionObserver: class {
+            constructor(callback) { this.callback = callback; }
+            observe(target) {
+              if (++observed <= 2) queueMicrotask(() => this.callback([{target, isIntersecting: true}]));
+            }
+            unobserve() {}
+            disconnect() {}
+          }});
           const client = createConversationClient({id: "opaque", fetch: async (path, options) => {
             const query = new URL(path, "https://example.test").searchParams;
             const method = options.method ?? "GET";
@@ -1057,6 +1339,10 @@ class MemoryStorage {
             const kind = method === "POST" ? "write" : query.has("objective") ? "combined" : field ?? "page";
             if (revised && kind === "page" && resumeReadback.advance) advanced = true;
             const scope = !revised ? "original" : fieldBecameStale ? "refreshed" : advanced ? "advanced" : "resumed";
+            if (field && field !== "objective") {
+              assert.equal(query.get("scope"), scope);
+              return present({scope, id: query.get("id"), field, value: null});
+            }
             const call = {kind, path, signal: options.signal};
             calls.push(call);
             let normal;
@@ -1066,8 +1352,8 @@ class MemoryStorage {
               normal = {scope: "resumed", id};
             } else if (field) {
               assert.equal(query.get("scope"), scope);
-              const fieldID = revised && resumeReadback.replaced ? otherID : id;
-              assert.equal(query.get("id"), fieldID);
+              const fieldID = query.get("id");
+              assert(fieldIDs.includes(fieldID));
               normal = {scope, id: fieldID, field, value: "Verified objective"};
             } else {
               assert.equal(query.get("accounting"), "true");
@@ -1097,6 +1383,7 @@ class MemoryStorage {
               if (step === "deadline") return new Promise(resolve => { call.release = () => resolve(present(normal)); });
               if (step === "transient") return present({code: "goal_unavailable"}, 503);
             }
+            if (normal?.goals) fieldIDs = normal.goals.map(row => row.id);
             if (step === "fetch" || step === "body") {
               const late = new Promise(resolve => { call.release = () => resolve(step === "fetch" ? present(normal) : normal); });
               return step === "fetch" ? late : {...present(normal), json: () => late};
@@ -1120,7 +1407,9 @@ class MemoryStorage {
             readEditObjective: resumeReadback.combined ? client.goalField : undefined, canEditObjective: () => true,
           }});
           get("strip").click();
-          return {calls, get, root, view, loseScope() { current = false; view.refreshAccess(); },
+          const control = name => selectedDetails && ["objective", "state", "details", "resume", "pause", "edit"].includes(name) ?
+            entryGet(entries(root)[0], name) ?? get(name) : get(name);
+          return {calls, get: control, root, view, loseScope() { current = false; view.refreshAccess(); },
             loseField() { fieldRight = false; view.refreshAccess(); }};
         }
         const kinds = f => f.calls.map(call => call.kind);
@@ -1135,7 +1424,7 @@ class MemoryStorage {
         assert.deepEqual(kinds(cold), ["page", "page", "objective"]);
         assert.equal(cold.calls[0].path, cold.calls[1].path);
         assert(cold.calls[0].signal.aborted);
-        assert(cold.get("resume").disabled);
+        assert.equal(cold.get("resume").disabled, false, "metadata is sufficient while wording is pending");
         assert.equal(cold.get("objective").textContent, "Loading objective…");
         await deadline();
         assert.equal(cold.get("objective").textContent, "Verified objective");
@@ -1193,7 +1482,7 @@ class MemoryStorage {
         await deadline();
         await deadline();
         assert.deepEqual(kinds(staleField), ["page", "objective", "objective"]);
-        assert.equal(staleField.get("status").textContent, "Couldn’t load the objective.");
+        assert.equal(staleField.get("objective").textContent, "Couldn’t load the objective.");
         staleField.view.invalidate();
 
         for (const lost of [false, true]) {
@@ -1226,9 +1515,11 @@ class MemoryStorage {
           await tick();
           if (mode === "deadline") await deadline();
           const fallback = ["transient", "deadline", "stale"].includes(mode);
-          const expected = mode === "legacy" ? ["page"] : fallback ? ["combined", "page", "objective"] : ["combined"];
+          const expanded = mode === "ambiguous" || mode === "paged";
+          const expected = mode === "legacy" ? ["page"] : fallback ? ["combined", "page", "objective"] :
+            expanded ? ["combined", "objective", "objective"] : ["combined"];
           assert.deepEqual(kinds(scenario), expected);
-          if (mode === "success" || fallback) {
+          if (mode === "success" || fallback || expanded) {
             assert.equal(scenario.get("objective").textContent, "Verified objective");
           } else {
             assert(scenario.get("objective").hidden);
@@ -1240,8 +1531,8 @@ class MemoryStorage {
         }
         const ambiguousFallback = mountCold({combined: ["transient"], page: ["ambiguous"]}, true, {combined: true});
         await tick();
-        assert.deepEqual(kinds(ambiguousFallback), ["combined", "page"]);
-        assert(ambiguousFallback.get("objective").hidden);
+        assert.deepEqual(kinds(ambiguousFallback), ["combined", "page", "objective", "objective"]);
+        assert.equal(ambiguousFallback.get("objective").textContent, "Verified objective");
         ambiguousFallback.view.invalidate();
 
         for (const interruption of ["network", "truncated"]) {
@@ -1285,6 +1576,21 @@ class MemoryStorage {
           fieldRefusal.view.invalidate();
         }
 
+        const earlyResume = mountCold({objective: ["body"]});
+        await tick();
+        assert.equal(earlyResume.get("objective").textContent, "Loading objective…");
+        assert.equal(earlyResume.get("resume").hidden, false);
+        assert.equal(earlyResume.get("resume").disabled, false);
+        earlyResume.get("resume").click();
+        await tick();
+        assert.deepEqual(kinds(earlyResume), ["page", "objective", "write", "page", "objective"]);
+        assert(earlyResume.calls[1].signal.aborted);
+        earlyResume.calls[1].release();
+        await tick();
+        assert.equal(earlyResume.get("state").textContent, "Active");
+        assert.equal(earlyResume.get("status").textContent, "Goal resumed.");
+        earlyResume.view.invalidate();
+
         const heldResume = mountCold({write: ["body"], page: [null, "body"], objective: [null, "body"]},
           true, {advance: true});
         await resumeAndPaint(heldResume);
@@ -1301,7 +1607,7 @@ class MemoryStorage {
         assert.equal(heldResume.get("state").textContent, "Active");
         assert.equal(heldResume.get("status").textContent, "Goal resumed.");
         assert.equal(heldResume.get("objective").textContent, "Verified objective");
-        assert(heldResume.get("pause").disabled);
+        assert.equal(heldResume.get("pause").disabled, false);
         heldResume.calls.at(-1).release();
         await tick();
         assert.deepEqual(kinds(heldResume), ["page", "objective", "write", "page", "objective"]);
@@ -1354,7 +1660,8 @@ class MemoryStorage {
           await resumeAndPaint(f);
           assert.equal(f.calls.length, expectedCalls);
           assert.notEqual(f.get("status").textContent, "Goal resumed.");
-          assert(f.get("objective").hidden);
+          if (step === "conflict") assert.equal(f.get("objective").textContent, "Couldn’t load the objective.");
+          else assert(f.get("objective").hidden);
           f.view.invalidate();
         }
         const sameScope = mountCold({objective: [null, "stale"]}, true, {repeatScope: true});
@@ -1385,7 +1692,7 @@ class MemoryStorage {
         const replaced = mountCold({}, true, {replaced: true});
         await resumeAndPaint(replaced);
         assert.equal(replaced.get("status").textContent, "Couldn’t confirm that the goal resumed.");
-        assert(replaced.get("objective").hidden);
+        assert.equal(replaced.get("objective").textContent, "Verified objective");
         assert.equal(new URL(replaced.calls.at(-1).path, "https://example.test").searchParams.get("id"), otherID);
         replaced.view.invalidate();
         const legacyResume = mountCold({}, false, {status: "blocked"});
