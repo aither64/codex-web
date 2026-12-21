@@ -204,6 +204,10 @@ export function createConversationSync(options) {
 
   const recover = (force = true) => {
     if (destroyed || suspended || hidden() || now() - lastRecovery < policy.resumeDebounceMs) return;
+    if (!force && active) {
+      scheduleRefresh(0);
+      return;
+    }
     lastRecovery = now(); lastWatch = now();
     clear(retryTimer); retryTimer = null;
     const stale = now() - lastTraffic > (heartbeatDeadline ?? policy.stalledMs);

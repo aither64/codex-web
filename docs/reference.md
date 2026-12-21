@@ -202,6 +202,10 @@ read deadline. The server binds each single-use handle to that read and
 rechecks current authority through publication. Terminal responses retain the
 operation's usual shape. Mounts without this capability use one-shot reads.
 
+Custom transports for stepped reads must reject redirects before following
+them. Pass `redirect: "error"` to Fetch or apply the equivalent policy in
+another transport so the continuation stays on the admitted route.
+
 A stepped host with `backend.GoalDirectoryDetailsReader` may also supply
 `client.goalPageWithDetails({signal})` to the dialog. After the ordinary
 accounting summary shows exactly two unfinished blocked goals on a complete

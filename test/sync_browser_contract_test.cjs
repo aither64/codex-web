@@ -71,13 +71,14 @@ test("a stalled read expires, frees the gate, and cannot overwrite recovery", as
   assert.equal(f.state().status, "connected");
 });
 
-test("validated advances renew the owning sync cycle past its original deadline", async t => {
+test("validated advances and visible focus keep one owning sync cycle through 90 seconds", async t => {
   const {readConversationSteps} = await import("../conversation/assets/conversation.js");
   const requests = [];
-  let owner;
+  let owner, successors = 0;
   const f = await fixture(t, {controller: {
     eventStream: false,
     read(signal, context = {}) {
+      if (owner) { successors++; return "focus refresh"; }
       owner = signal;
       return readConversationSteps((step, signal) => {
         const {promise, resolve} = Promise.withResolvers();
@@ -86,25 +87,61 @@ test("validated advances renew the owning sync cycle past its original deadline"
       }, reply => reply.json(), {signal, timeoutMs: 35_000, onAdvance: context.renewDeadline});
     },
   }});
-  await f.clock.advance(0);
-  const originalOwner = owner;
   const first = "a".repeat(64), second = "b".repeat(64);
-  for (const [index, token] of [first, second].entries()) {
-    await f.clock.advance(30_000);
-    assert(!originalOwner.aborted);
-    assert.equal(owner, originalOwner);
-    requests[index].resolve(Response.json({continuation: token}, {
-      status: 202, headers: {"Cache-Control": "no-store"},
-    }));
-    await settle();
-  }
+  const progress = continuation => Response.json({continuation}, {
+    status: 202, headers: {"Cache-Control": "no-store"},
+  });
   await f.clock.advance(30_000);
+  requests[0].resolve(progress(first));
+  await settle();
+  await f.clock.advance(16_000);
+  f.emit("focus");
+  f.emit("focus");
+  assert(!owner.aborted, "ordinary focus after the stale stream clock must retain the active snapshot");
+  assert.equal(successors, 0);
+  await f.clock.advance(14_000);
+  requests[1].resolve(progress(second));
+  await settle();
+  await f.clock.advance(20_000);
+  f.emit("focus");
   assert(!owner.aborted);
+  await f.clock.advance(10_000);
+  assert(!owner.aborted);
+  assert.equal(successors, 0);
   assert.deepEqual(requests.map(({step}) => step), ["1", first, second]);
   assert(requests.every(({signal}) => !signal.aborted));
   requests[2].resolve(Response.json("fresh page"));
   await settle();
   assert.deepEqual(f.applied, ["fresh page"]);
+  await f.clock.advance(1000);
+  assert.equal(successors, 1, "ordinary focus queues one successor");
+  assert.deepEqual(f.applied, ["fresh page", "focus refresh"]);
+});
+
+test("explicit recovery, hiding and offline still cancel a progressing read", async t => {
+  for (const action of ["retry", "hide", "offline"]) {
+    await t.test(action, async t => {
+      let owner, renewDeadline;
+      const f = await fixture(t, {controller: {
+        eventStream: false,
+        read(signal, context) {
+          owner = signal;
+          renewDeadline = context.renewDeadline;
+          return new Promise(() => {});
+        },
+      }});
+      await f.clock.advance(30_000);
+      renewDeadline();
+      await f.clock.advance(16_000);
+      assert(!owner.aborted);
+      if (action === "retry") f.sync.retry();
+      else if (action === "hide") {
+        f.browser.hidden = true;
+        f.emit("visibilitychange");
+      } else f.emit("offline");
+      assert(owner.aborted);
+    });
+  }
 });
 
 test("a retired read cannot renew the current cycle or rearm its own timer", async t => {
