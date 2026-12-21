@@ -63,6 +63,47 @@ test("malformed or unqualified progress ends the read without sending a second r
   assert.equal(advances, 1);
 });
 
+test("nonadjacent reuse cannot renew or issue another request in a logical page", async () => {
+  const {readConversationSteps} = await sdk;
+  const sends = [];
+  let advances = 0;
+  const replies = [progress(first), progress(second), progress(first), Response.json({entries: []})];
+  await assert.rejects(readConversationSteps(marker => {
+    sends.push(marker);
+    return replies.shift();
+  }, finish, {timeoutMs: 1000, onAdvance: () => { advances++; }}), /Invalid conversation read progress/);
+  assert.deepEqual(sends, ["1", first, second]);
+  assert.equal(advances, 2);
+
+  const fresh = [progress(first), Response.json({entries: []})];
+  assert.deepEqual(await readConversationSteps(() => fresh.shift(), finish, {timeoutMs: 1000}), {entries: []});
+});
+
+test("SDK stepped fetches reject redirects before following on the first or next request", async () => {
+  const {createConversationClient} = await sdk;
+  for (const redirectOn of ["1", first]) {
+    const calls = [];
+    let followed = 0, advances = 0;
+    const client = createConversationClient({
+      id: "fixture", readSteps: true,
+      fetch: async (target, options) => {
+        const marker = new Headers(options.headers).get("X-Workspace-Read-Step");
+        calls.push({target, marker, redirect: options.redirect});
+        if (marker !== redirectOn) return progress(first);
+        if (options.redirect === "error") throw new TypeError("fetch refused redirect");
+        followed++;
+        return Response.json({entries: []});
+      },
+    });
+    await assert.rejects(client.threadPage({onAdvance: () => { advances++; }}), /fetch refused redirect/);
+    const markers = redirectOn === "1" ? ["1"] : ["1", first];
+    assert.deepEqual(calls.map(({marker, redirect}) => [marker, redirect]), markers.map(marker => [marker, "error"]));
+    assert.equal(new Set(calls.map(({target}) => target)).size, 1);
+    assert.equal(followed, 0);
+    assert.equal(advances, markers.length - 1);
+  }
+});
+
 test("terminal refusal preserves its status and never renews", async () => {
   const {readConversationSteps} = await sdk;
   let calls = 0;

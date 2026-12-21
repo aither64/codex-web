@@ -99,12 +99,22 @@ export function createConversationSync(options) {
     const aborted = new Promise((_, reject) => { rejectAbort = reject; });
     const onAbort = () => rejectAbort(signal.reason);
     signal.addEventListener("abort", onAbort, {once: true});
-    const deadline = later(() => {
-      cycle.abort.abort(new Error("Conversation refresh timed out"));
-    }, policy.transcriptDeadlineMs);
+    let reading = true;
+    let deadline;
+    const renewDeadline = () => {
+      if (!reading || !isCurrent()) return;
+      clear(deadline);
+      deadline = later(() => {
+        cycle.abort.abort(new Error("Conversation refresh timed out"));
+      }, policy.transcriptDeadlineMs);
+    };
+    renewDeadline();
     cycle.promise = (async () => {
       try {
-        const value = await Promise.race([Promise.resolve().then(() => options.read(signal)), aborted]);
+        const value = await Promise.race([
+          Promise.resolve().then(() => options.read(signal, {renewDeadline})), aborted,
+        ]);
+        reading = false;
         if (!isCurrent()) return false;
         await Promise.race([Promise.resolve().then(() => options.apply(value, {signal, isCurrent})), aborted]);
         if (!isCurrent()) return false;
@@ -194,6 +204,10 @@ export function createConversationSync(options) {
 
   const recover = (force = true) => {
     if (destroyed || suspended || hidden() || now() - lastRecovery < policy.resumeDebounceMs) return;
+    if (!force && active) {
+      scheduleRefresh(0);
+      return;
+    }
     lastRecovery = now(); lastWatch = now();
     clear(retryTimer); retryTimer = null;
     const stale = now() - lastTraffic > (heartbeatDeadline ?? policy.stalledMs);

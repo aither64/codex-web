@@ -2,8 +2,8 @@ import {attachmentIDs, sameAttachments, mountUploads, renderAttachments} from ".
 import {citationCopyText, createCitationMessage} from "./citations.js?v=1";
 export {citationCopyText, createCitationMessage} from "./citations.js?v=1";
 export {attachmentIDs, sameAttachments, mountUploads, renderAttachments, createUploadClient} from "./uploads.js?v=8";
-import {createConversationSync, renderConnectionStatus} from "./sync.js?v=3";
-export {createConversationSync, renderConnectionStatus, connectionMessage} from "./sync.js?v=3";
+import {createConversationSync, renderConnectionStatus} from "./sync.js?v=4";
+export {createConversationSync, renderConnectionStatus, connectionMessage} from "./sync.js?v=4";
 import {refreshPolicy, createRefreshNotice} from "./refresh.js?v=1";
 import {mountRetryControls} from "./retry.js?v=1";
 export {createDeliveryRetryScheduler} from "./delivery_retry.js?v=1";
@@ -352,7 +352,7 @@ const maxReadProgressBytes = 256;
 const readProgressEnvelope = /^[ \t\r\n]*\{[ \t\r\n]*"continuation"[ \t\r\n]*:[ \t\r\n]*"([a-f0-9]{64})"[ \t\r\n]*\}[ \t\r\n]*$/;
 const invalidReadProgress = () => new Error("Invalid conversation read progress");
 
-async function readProgressToken(response, step, signal) {
+async function readProgressToken(response, signal) {
   const headers = response.headers;
   const cache = headers.get("Cache-Control")?.toLowerCase().split(",").map(value => value.trim());
   if (response.redirected || !response.body || !cache?.includes("no-store") ||
@@ -376,7 +376,7 @@ async function readProgressToken(response, step, signal) {
     }
     signal.throwIfAborted();
     const token = readProgressEnvelope.exec(text + decoder.decode())?.[1];
-    if (!token || token === step) throw invalidReadProgress();
+    if (!token) throw invalidReadProgress();
     return token;
   } catch {
     cancel();
@@ -398,6 +398,7 @@ export async function readConversationSteps(readStep, finish, {signal: owner, ti
   const deadline = new AbortController();
   const signal = owner ? AbortSignal.any([owner, deadline.signal]) : deadline.signal;
   signal.throwIfAborted();
+  const continuations = new Set();
   let timer, abort;
   const renew = () => {
     clearTimeout(timer);
@@ -423,8 +424,11 @@ export async function readConversationSteps(readStep, finish, {signal: owner, ti
         signal.throwIfAborted();
         return result;
       }
-      step = await readProgressToken(response, step, signal);
+      const next = await readProgressToken(response, signal);
       signal.throwIfAborted();
+      if (continuations.has(next)) throw invalidReadProgress();
+      continuations.add(next);
+      step = next;
       onAdvance?.();
       renew();
     }
@@ -435,6 +439,7 @@ export async function readConversationSteps(readStep, finish, {signal: owner, ti
   } finally {
     clearTimeout(timer);
     signal.removeEventListener("abort", abort);
+    continuations.clear();
   }
 }
 
@@ -457,6 +462,7 @@ export function createConversationClient(options) {
       try {
         return await fetchRequest(joinURLPath(target.apiBase, operation), {
           credentials: "same-origin", ...init, signal,
+          ...(step ? {redirect: "error"} : {}),
           headers: step ? {...headers, [readStepHeader]: step} : headers,
         });
       } catch (error) {
