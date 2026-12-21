@@ -4,6 +4,14 @@ package backend
 
 import "time"
 
+// ReadProgress denotes a qualified read that advanced but produced no result.
+// The adapter binds the opaque continuation to the same admitted request.
+type ReadProgress struct {
+	Continuation string
+}
+
+func (*ReadProgress) Error() string { return "conversation read is advancing" }
+
 // ProviderInfo is a read-only projection of one resolved conversation. It must
 // not contain endpoint URLs, credential material or credential cache identities.
 type ProviderInfo struct {

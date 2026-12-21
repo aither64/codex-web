@@ -195,6 +195,46 @@ const (
 	GoalDirectoryWaitFor   GoalDirectoryField = "wait_for"
 )
 
+// GoalDirectoryFieldSelection identifies one literal on the admitted page.
+type GoalDirectoryFieldSelection struct {
+	ID    string
+	Field GoalDirectoryField
+}
+
+// AutomaticDetailsSelection returns the literal fields of a complete,
+// validated first page in field order and then page order.
+func (page GoalDirectoryPage) AutomaticDetailsSelection() []GoalDirectoryFieldSelection {
+	if page.Next != nil {
+		return nil
+	}
+	var blocked [2]string
+	count := 0
+	for _, row := range page.Goals {
+		switch row.Status {
+		case GoalDirectoryCompleted, GoalDirectoryCancelled, GoalDirectoryReplaced:
+			continue
+		case GoalDirectoryBlocked:
+			if count < len(blocked) {
+				blocked[count] = row.ID
+			}
+		}
+		count++
+	}
+	if count == len(blocked) && blocked[0] != "" && blocked[1] != "" {
+		fields := make([]GoalDirectoryFieldSelection, 0, 6)
+		for _, field := range []GoalDirectoryField{GoalDirectoryObjective, GoalDirectoryBlocker, GoalDirectoryWaitFor} {
+			for _, id := range blocked {
+				fields = append(fields, GoalDirectoryFieldSelection{ID: id, Field: field})
+			}
+		}
+		return fields
+	}
+	if id := page.AutomaticObjectiveID(); id != "" {
+		return []GoalDirectoryFieldSelection{{ID: id, Field: GoalDirectoryObjective}}
+	}
+	return nil
+}
+
 // Valid accepts literal UTF-8 field bytes without trimming. Objective is
 // required and limited to 1 MiB. Blocker and wait are nullable and limited to
 // 64 KiB when present.
@@ -240,6 +280,19 @@ type GoalDirectorySelectedObjective struct {
 // no objective for an incomplete or ambiguous page and no unproved field.
 type GoalDirectoryObjectiveReader interface {
 	ReadGoalPageWithObjective(context.Context, Identity) (GoalDirectoryPage, *GoalDirectorySelectedObjective, error)
+}
+
+// GoalDirectoryFieldValue is one admitted field on the returned page.
+type GoalDirectoryFieldValue struct {
+	Scope GoalDirectoryScope
+	GoalDirectoryFieldSelection
+	Value *string
+}
+
+// GoalDirectoryDetailsReader returns the complete selected field set on
+// the same admitted accounting page. A partial set is never a success.
+type GoalDirectoryDetailsReader interface {
+	ReadGoalPageWithDetails(context.Context, Identity) (GoalDirectoryPage, []GoalDirectoryFieldValue, error)
 }
 
 type GoalBudgetUpdate struct {

@@ -86,6 +86,7 @@ type goalDirectoryRequest struct {
 	fieldRead    bool
 	accounting   bool
 	objective    bool
+	details      bool
 }
 
 type goalDirectoryRow struct {
@@ -143,8 +144,22 @@ func (handler *Handler) goalDirectory(response http.ResponseWriter, request *htt
 
 	var page backend.GoalDirectoryPage
 	var objective *backend.GoalDirectorySelectedObjective
+	var details []backend.GoalDirectoryFieldValue
 	var err error
-	if selection.objective {
+	switch {
+	case selection.details:
+		reader, ok := target.Operations.GoalDirectory.(backend.GoalDirectoryDetailsReader)
+		step, _ := ParseReadStep(request.Header)
+		if !ok || !target.Capabilities.ReadSteps || step == "" {
+			handler.goalDirectoryError(response, request, backend.ErrGoalUnsupported, false)
+			return
+		}
+		if target.PresentGoalField == nil {
+			handler.goalDirectoryError(response, request, backend.ErrGoalFieldDenied, false)
+			return
+		}
+		page, details, err = reader.ReadGoalPageWithDetails(request.Context(), target.Identity)
+	case selection.objective:
 		reader, ok := target.Operations.GoalDirectory.(backend.GoalDirectoryObjectiveReader)
 		if !ok {
 			handler.goalDirectoryError(response, request, backend.ErrGoalUnsupported, false)
@@ -155,7 +170,7 @@ func (handler *Handler) goalDirectory(response http.ResponseWriter, request *htt
 			return
 		}
 		page, objective, err = reader.ReadGoalPageWithObjective(request.Context(), target.Identity)
-	} else {
+	default:
 		page, err = target.Operations.GoalDirectory.ReadGoalPage(request.Context(), target.Identity, selection.continuation)
 	}
 	if request.Context().Err() != nil {
@@ -163,6 +178,9 @@ func (handler *Handler) goalDirectory(response http.ResponseWriter, request *htt
 		return
 	}
 	if err != nil {
+		if selection.details && writeReadProgress(response, request, target, err) {
+			return
+		}
 		handler.goalDirectoryError(response, request, err, false)
 		return
 	}
@@ -195,6 +213,10 @@ func (handler *Handler) goalDirectory(response http.ResponseWriter, request *htt
 		handler.goalDirectoryError(response, request, backend.ErrGoalUnavailable, false)
 		return
 	}
+	if selection.details {
+		handler.presentGoalDirectoryDetails(response, request, target, page, result, details)
+		return
+	}
 	if !selection.objective {
 		writeJSON(response, http.StatusOK, result)
 		return
@@ -222,6 +244,36 @@ func (handler *Handler) goalDirectory(response http.ResponseWriter, request *htt
 	}{result, field})
 }
 
+func (handler *Handler) presentGoalDirectoryDetails(response http.ResponseWriter, request *http.Request,
+	target BackendTarget, page backend.GoalDirectoryPage, result goalDirectoryPage, values []backend.GoalDirectoryFieldValue,
+) {
+	wanted := page.AutomaticDetailsSelection()
+	if len(values) != len(wanted) {
+		writeError(response, http.StatusBadGateway, "invalid selected goal response")
+		return
+	}
+	for i, value := range values {
+		if value.Scope != page.Scope || value.GoalDirectoryFieldSelection != wanted[i] || !value.Field.Valid(value.Value) {
+			writeError(response, http.StatusBadGateway, "invalid selected goal response")
+			return
+		}
+	}
+	fields := make([]goalDirectoryField, 0, len(wanted))
+	for _, value := range values {
+		field := handler.presentGoalDirectoryField(response, request, target, goalDirectoryRequest{
+			scope: value.Scope, id: value.ID, field: value.Field, details: true,
+		}, value.Value)
+		if field == nil {
+			return
+		}
+		fields = append(fields, *field)
+	}
+	writeJSON(response, http.StatusOK, struct {
+		goalDirectoryPage
+		Fields []goalDirectoryField `json:"fields"`
+	}{result, fields})
+}
+
 func (handler *Handler) goalDirectoryField(response http.ResponseWriter, request *http.Request, target BackendTarget, selection goalDirectoryRequest) {
 	if target.PresentGoalField == nil {
 		writeError(response, http.StatusForbidden, "access to this goal field is denied")
@@ -235,6 +287,9 @@ func (handler *Handler) goalDirectoryField(response http.ResponseWriter, request
 		return
 	}
 	if err != nil {
+		if writeReadProgress(response, request, target, err) {
+			return
+		}
 		handler.goalDirectoryError(response, request, err, true)
 		return
 	}
@@ -258,7 +313,7 @@ func (handler *Handler) presentGoalDirectoryField(response http.ResponseWriter, 
 			handler.goalDirectoryError(response, request, backend.ErrGoalUnavailable, false)
 			return nil
 		}
-		if selection.objective {
+		if selection.objective || selection.details {
 			handler.goalDirectoryError(response, request, backend.ErrGoalFieldDenied, false)
 		} else {
 			writeError(response, http.StatusForbidden, "access to this goal field is denied")
@@ -302,13 +357,19 @@ func parseGoalDirectoryRequest(request *http.Request) (goalDirectoryRequest, boo
 			return result, false
 		}
 		switch key {
-		case "view", "cursor", "scope", "id", "field", "accounting", "objective":
+		case "view", "cursor", "scope", "id", "field", "accounting", "objective", "details":
 		default:
 			return result, false
 		}
 	}
 	if len(values["view"]) != 1 || values.Get("view") != "directory" {
 		return result, false
+	}
+	if details := values.Get("details"); details != "" {
+		if details != "auto" || values.Get("accounting") != "true" || len(values) != 3 {
+			return result, false
+		}
+		return goalDirectoryRequest{accounting: true, details: true}, true
 	}
 	if objective := values.Get("objective"); objective != "" {
 		if objective != "auto" || values.Get("accounting") != "true" || len(values) != 3 {

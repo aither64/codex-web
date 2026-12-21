@@ -193,6 +193,27 @@ field loading does not disable a row action. A host may pass
 `directory.isWorking` and call the view’s `refreshAccess()` when its current
 activity changes or expires. The host still enforces admission for every write.
 
+A matched protected mount can opt in to read steps with `readSteps: true`
+and `Capabilities.ReadSteps`. The client sends `X-Workspace-Read-Step: 1`
+on a qualified History page or scoped Goal field read. A validated advance
+returns a no-store `202` with exactly one `continuation` string, which the
+client sends in the same header on the same read. Only an advance renews the
+read deadline. The server binds each single-use handle to that read and
+rechecks current authority through publication. Terminal responses retain the
+operation's usual shape. Mounts without this capability use one-shot reads.
+
+A stepped host with `backend.GoalDirectoryDetailsReader` may also supply
+`client.goalPageWithDetails({signal})` to the dialog. After the ordinary
+accounting summary shows exactly two unfinished blocked goals on a complete
+page, the dialog requests `GET /goal?view=directory&accounting=true&details=auto`.
+This returns the accounting page with an ordered `fields` array of
+`{scope,id,field,value}` objects. For the blocked pair, both objectives come
+first, then both blockers, then both waits, in page order. Other page shapes
+use the automatic single-objective rule. The dialog checks the complete bundle
+against the displayed scope and rows before using it. A denied or incomplete
+bundle supplies no literals. The summary and its actions are available while
+the bundle is pending.
+
 An application can independently supply
 `BackendTarget.Operations.GoalDirectoryWrite` and the current `GoalWrite`
 grant to offer `POST /goal?view=directory`. Use the usual exact-origin

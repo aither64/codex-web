@@ -1312,6 +1312,70 @@ class MemoryStorage {
       view.invalidate();
     }
 
+    // Both rows are actionable before any stepped field request completes.
+    {
+      const {document, root, get} = createGoalControls();
+      const scope = "pair_scope", next = "a".repeat(64);
+      const rows = [id, otherID].map(id => ({
+        id, status: "blocked", revision: "1", locked: false, turns: "0", parent: null, replacedBy: null,
+      }));
+      const page = {scope, goals: rows, next: null};
+      const fields = ["objective", "blocker", "wait_for"].flatMap(field => rows.map(({id}, index) => ({
+        scope, id, field, value: field === "wait_for" && index === 1 ? null : `Literal ${field} ${index}`,
+      })));
+      const calls = [];
+      let held;
+      const client = createConversationClient({id: "opaque", readSteps: true, fetch: async (target, options) => {
+        const query = new URL(target, "https://example.test").searchParams;
+        const step = new Headers(options.headers).get("X-Workspace-Read-Step");
+        calls.push({query: query.toString(), step});
+        if (query.has("objective")) return Response.json({...page, objective: null});
+        assert.equal(query.get("details"), "auto");
+        if (step === "1") {
+          return Response.json({continuation: next}, {status: 202, headers: {"Cache-Control": "no-store"}});
+        }
+        assert.equal(step, next);
+        held = Promise.withResolvers();
+        return held.promise;
+      }});
+      const view = mountGoalView({document, isCurrent: () => true, directory: {
+        ...client, selectedDetails: true, accounting: true, canReadField: () => true, canWrite: () => true,
+        mutateGoalDirectory: async () => assert.fail("a passive field read wrote a goal"),
+      }});
+      const tick = () => new Promise(setImmediate);
+      const progressCalls = [
+        {query: "view=directory&accounting=true&objective=auto", step: null},
+        {query: "view=directory&accounting=true&details=auto", step: "1"},
+        {query: "view=directory&accounting=true&details=auto", step: next},
+      ];
+      get("strip").click();
+      await tick();
+      assert.deepEqual(calls, progressCalls);
+      for (const card of entries(root)) {
+        assert.equal(entryGet(card, "state").textContent, "Blocked");
+        assert.equal(entryGet(card, "objective").textContent, "Loading objective…");
+        assert(!entryGet(card, "resume").disabled && !entryGet(card, "resume").hidden);
+      }
+      held.resolve(Response.json({...page, fields}));
+      await tick();
+      for (const [index, card] of entries(root).entries()) {
+        assert.equal(entryGet(card, "objective").textContent, `Literal objective ${index}`);
+        assert.equal(entryValue(card, "Blocker").textContent, `Literal blocker ${index}`);
+        assert.equal(entryValue(card, "Waiting for").textContent, index ? "" : "Literal wait_for 0");
+      }
+      assert.deepEqual(calls, progressCalls);
+      get("close").click();
+      get("strip").click();
+      await tick();
+      const late = held;
+      get("close").click();
+      late.resolve(Response.json({...page, fields}));
+      await tick();
+      assert.deepEqual(calls, [...progressCalls, ...progressCalls]);
+      assert.equal(entries(root).length, 0, "a closed dialog discards the late bundle");
+      view.invalidate();
+    }
+
     // Deadline recovery uses the real client while the dialog owns the read.
     {
       const {mock} = require("node:test");
