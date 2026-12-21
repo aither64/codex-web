@@ -280,7 +280,7 @@ func TestGoalDirectoryHTTPAutomaticObjective(t *testing.T) {
 	identity := backend.Identity{BackendID: "test", ScopeKey: "scope", ConversationID: "thread", Directory: "/fixture", Generation: "generation"}
 	goal := goalDirectoryTestID(1)
 	value, presented := "private wording", "safe wording"
-	for _, name := range []string{"exact", "denied", "crossed scope", "wrong row", "missing proof", "ambiguous", "paged", "transient"} {
+	for _, name := range []string{"exact", "denied", "no presenter", "crossed scope", "wrong row", "missing proof", "ambiguous", "paged", "transient"} {
 		t.Run(name, func(t *testing.T) {
 			page := backend.GoalDirectoryPage{Scope: "scope_one", Goals: goalDirectoryTestPage(1, 0)}
 			fixture := &goalDirectoryFixture{want: identity, objective: &backend.GoalDirectorySelectedObjective{
@@ -288,7 +288,7 @@ func TestGoalDirectoryHTTPAutomaticObjective(t *testing.T) {
 			}}
 			want := http.StatusOK
 			switch name {
-			case "denied":
+			case "denied", "no presenter":
 				want = http.StatusForbidden
 			case "crossed scope":
 				fixture.objective.Scope = "crossed"
@@ -312,7 +312,7 @@ func TestGoalDirectoryHTTPAutomaticObjective(t *testing.T) {
 			}
 			fixture.pages = map[backend.GoalDirectoryContinuation]backend.GoalDirectoryPage{"": page}
 			presentCalls := 0
-			handler, _ := goalDirectoryHandler(t, fixture, func(_ context.Context, got backend.Identity, scope backend.GoalDirectoryScope,
+			present := func(_ context.Context, got backend.Identity, scope backend.GoalDirectoryScope,
 				id string, field backend.GoalDirectoryField, raw *string,
 			) (*string, error) {
 				presentCalls++
@@ -323,11 +323,20 @@ func TestGoalDirectoryHTTPAutomaticObjective(t *testing.T) {
 					return nil, errors.New("private diagnosis")
 				}
 				return &presented, nil
-			})
+			}
+			wantReads := 1
+			if name == "no presenter" {
+				present = nil
+				wantReads = 0
+			}
+			handler, _ := goalDirectoryHandler(t, fixture, present)
 			reply := goalRequest(handler, http.MethodGet, "goal?view=directory&accounting=true&objective=auto", "")
 			if reply.Code != want || strings.Contains(reply.Body.String(), value) || strings.Contains(reply.Body.String(), "private diagnosis") ||
-				fixture.objectiveCalls != 1 || fixture.pageCalls != 0 || fixture.fieldCalls != 0 {
+				fixture.objectiveCalls != wantReads || fixture.pageCalls != 0 || fixture.fieldCalls != 0 {
 				t.Fatalf("status/body or independent reads: %d %s", reply.Code, reply.Body.String())
+			}
+			if want == http.StatusForbidden && !strings.Contains(reply.Body.String(), `"code":"goal_field_denied"`) {
+				t.Fatalf("field refusal was not distinguished from conversation denial: %s", reply.Body.String())
 			}
 			wantPresentation := name == "exact" || name == "denied"
 			if wantPresentation != (presentCalls == 1) {

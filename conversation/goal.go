@@ -151,7 +151,7 @@ func (handler *Handler) goalDirectory(response http.ResponseWriter, request *htt
 			return
 		}
 		if target.PresentGoalField == nil {
-			writeError(response, http.StatusForbidden, "access to this goal field is denied")
+			handler.goalDirectoryError(response, request, backend.ErrGoalFieldDenied, false)
 			return
 		}
 		page, objective, err = reader.ReadGoalPageWithObjective(request.Context(), target.Identity)
@@ -207,7 +207,7 @@ func (handler *Handler) goalDirectory(response http.ResponseWriter, request *htt
 			return
 		}
 		field = handler.presentGoalDirectoryField(response, request, target, goalDirectoryRequest{
-			scope: page.Scope, id: id, field: backend.GoalDirectoryObjective,
+			scope: page.Scope, id: id, field: backend.GoalDirectoryObjective, objective: true,
 		}, objective.Value)
 		if field == nil {
 			return
@@ -258,7 +258,11 @@ func (handler *Handler) presentGoalDirectoryField(response http.ResponseWriter, 
 			handler.goalDirectoryError(response, request, backend.ErrGoalUnavailable, false)
 			return nil
 		}
-		writeError(response, http.StatusForbidden, "access to this goal field is denied")
+		if selection.objective {
+			handler.goalDirectoryError(response, request, backend.ErrGoalFieldDenied, false)
+		} else {
+			writeError(response, http.StatusForbidden, "access to this goal field is denied")
+		}
 		return nil
 	}
 	// Presentation may redact text but cannot manufacture or erase the
