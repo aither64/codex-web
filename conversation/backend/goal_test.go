@@ -231,3 +231,48 @@ func valueOrEmpty(value *string) string {
 	}
 	return *value
 }
+
+func TestGoalDirectoryDetailsSelection(t *testing.T) {
+	entry := func(id string, status backend.GoalDirectoryStatus) backend.GoalDirectoryEntry {
+		return backend.GoalDirectoryEntry{ID: id, Status: status, Revision: 1}
+	}
+	blocked := entry(goalID, backend.GoalDirectoryBlocked)
+	other := entry(replacedBy, backend.GoalDirectoryBlocked)
+	completed := entry(parentID, backend.GoalDirectoryCompleted)
+	pair := []backend.GoalDirectoryFieldSelection{
+		{ID: goalID, Field: backend.GoalDirectoryObjective},
+		{ID: replacedBy, Field: backend.GoalDirectoryObjective},
+		{ID: goalID, Field: backend.GoalDirectoryBlocker},
+		{ID: replacedBy, Field: backend.GoalDirectoryBlocker},
+		{ID: goalID, Field: backend.GoalDirectoryWaitFor},
+		{ID: replacedBy, Field: backend.GoalDirectoryWaitFor},
+	}
+	objective := []backend.GoalDirectoryFieldSelection{{ID: goalID, Field: backend.GoalDirectoryObjective}}
+	for _, tc := range []struct {
+		name string
+		rows []backend.GoalDirectoryEntry
+		next *backend.GoalDirectoryContinuation
+		want []backend.GoalDirectoryFieldSelection
+	}{
+		{name: "both blocked in page order", rows: []backend.GoalDirectoryEntry{completed, blocked, other}, want: pair},
+		{name: "ordinary single blocked", rows: []backend.GoalDirectoryEntry{completed, blocked}, want: objective},
+		{name: "ordinary unique active", rows: []backend.GoalDirectoryEntry{other, entry(goalID, backend.GoalDirectoryActive)}, want: objective},
+		{name: "terminal singleton", rows: []backend.GoalDirectoryEntry{entry(goalID, backend.GoalDirectoryCompleted)}, want: objective},
+		{name: "three unfinished", rows: []backend.GoalDirectoryEntry{blocked, other, entry(missingID, backend.GoalDirectoryPaused)}},
+		{name: "continued page", rows: []backend.GoalDirectoryEntry{blocked, other}, next: pointerContinuation(goalNext)},
+		{name: "proved empty", rows: []backend.GoalDirectoryEntry{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			page := backend.GoalDirectoryPage{Scope: goalScope, Goals: tc.rows, Next: tc.next}
+			got := page.AutomaticDetailsSelection()
+			if len(got) != len(tc.want) {
+				t.Fatalf("selected %d output fields, want %d", len(got), len(tc.want))
+			}
+			for i := range got {
+				if got[i] != tc.want[i] {
+					t.Fatalf("field %d did not match the page selection", i)
+				}
+			}
+		})
+	}
+}

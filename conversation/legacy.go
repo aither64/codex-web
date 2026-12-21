@@ -61,6 +61,9 @@ type ResolveRequest struct {
 	Operation string
 	Method    string
 	Mutation  bool
+	// ReadStep and ReadStepQuery are empty for one-shot reads and writes.
+	// An opted-in adapter binds the exact query to the advancing read.
+	ReadStep, ReadStepQuery string
 }
 
 // Target is the trusted server-side mapping for one opaque conversation ID.

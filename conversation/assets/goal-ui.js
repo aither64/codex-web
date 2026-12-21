@@ -25,6 +25,7 @@ const directoryResumeUnknown = "Couldn’t confirm the Resume request.";
 const goalWorkingHint = "Wait for the current turn to finish before changing the goal.";
 const goalDirectoryReadDeadlines = new WeakSet();
 const goalObjectiveReadInterruptions = new WeakSet();
+const advancingGoalReadFailures = new WeakSet();
 
 export function newGoalDirectoryReadDeadline() {
   const error = new Error("Conversation request timed out");
@@ -36,6 +37,10 @@ export function newGoalObjectiveReadInterruption(cause) {
   const error = new Error(cause?.message, {cause});
   goalObjectiveReadInterruptions.add(error);
   return error;
+}
+
+export function markAdvancingGoalReadFailure(error) {
+  if (error instanceof Error) advancingGoalReadFailures.add(error);
 }
 
 function directoryActionAvailable(action, row) {
@@ -87,6 +92,12 @@ export function automaticGoalSelection(page) {
   const active = unfinished.filter(row => row.status === "active");
   return active.length === 1 ? active[0] :
     unfinished.length === 1 ? unfinished[0] : page.goals.length === 1 ? page.goals[0] : null;
+}
+
+export function blockedGoalPair(page) {
+  if (!page || page.next !== null) return null;
+  const rows = page.goals.filter(unfinishedGoal);
+  return rows.length === 2 && rows.every(row => row.status === "blocked") ? rows : null;
 }
 
 function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
@@ -536,18 +547,22 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
     }
   }
 
-  function readFields({recovery, resume, message, focus}) {
+  function readFields({recovery, resume, message, focus, bundle}) {
     if (!dialog.open || !available() || !page || reloadNeeded || pending && !pending.edit || !fieldAllowed()) return;
     // A recovered Edit reads and proves its base first. Its fresh page still
     // owns the same display queue, even if the Edit is cancelled.
     fieldReads = {controller: new AbortController(), page, started: new Set(), active: 0,
-      recovery, resume, message, focus, afterEdit: pending};
+      recovery, resume, message, focus, afterEdit: pending, bundle: bundle && blockedGoalPair(page)};
     renderEntries();
     advanceFields(fieldReads);
   }
 
   function advanceFields(reading) {
     if (reading !== fieldReads || reading.afterEdit || !available() || !dialog.open || !fieldAllowed()) return;
+    if (reading.bundle) {
+      if (!reading.active) void readBundle(reading);
+      return;
+    }
     // A scroll can change which queued fields start next without cancelling
     // a passive reader that is already answering for the admitted page.
     const visible = reading.page.goals.map(row => entries.get(row.id)).filter(entry =>
@@ -566,8 +581,71 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
     }
   }
 
-  const unavailable = error => goalDirectoryReadDeadlines.has(error) ||
-    error.status === 503 && error.code === "goal_unavailable";
+  const unavailable = error => !advancingGoalReadFailures.has(error) &&
+    (goalDirectoryReadDeadlines.has(error) || error.status === 503 && error.code === "goal_unavailable");
+
+  async function readBundle(reading) {
+    const {controller: {signal}, page: source, bundle: pair, recovery, message, focus} = reading;
+    const current = () => reading === fieldReads && !signal.aborted && dialog.open && available() &&
+      page === source && fieldAllowed();
+    const selections = Object.keys(directoryFields).flatMap(field => pair.map(row => ({row, field})));
+    for (const {row, field} of selections) reading.started.add(`${row.id}:${field}`);
+    reading.active++;
+    try {
+      const result = await directory.goalPageWithDetails({signal});
+      if (!current()) return;
+      const rows = blockedGoalPair(result);
+      const keys = ["id", "status", "revision", "locked", "parent", "replacedBy"];
+      if (result.scope !== source.scope || !rows ||
+          !pair.every((row, index) => keys.every(key => row[key] === rows[index][key]))) {
+        throw Object.assign(new Error(), {status: 409, code: "goal_stale"});
+      }
+      if (!Array.isArray(result.fields) || result.fields.length !== selections.length ||
+          !result.fields.every((item, index) => {
+            const {row, field} = selections[index];
+            return item && item.scope === source.scope && item.id === row.id && item.field === field &&
+              (typeof item.value === "string" && item.value.length > 0 || field !== "objective" && item.value === null);
+          })) throw new Error();
+      for (const item of result.fields) {
+        entries.get(item.id).values[item.field] = {scope: source.scope, value: item.value};
+      }
+    } catch (error) {
+      if (!current()) return;
+      if (error.status === 404 && error.code === "conversation_scope_retired" ||
+          error.status === 401 || error.status === 403 && error.code !== "goal_field_denied") {
+        invalidate();
+        return;
+      }
+      if (error.status === 403 && error.code === "goal_field_denied") {
+        retireField();
+        controls();
+        return;
+      }
+      if (error.status === 409 && error.code === "goal_stale") {
+        if (editing) editing.scope = null;
+        staleGoalID = selectedID;
+        reloadNeeded = true;
+        if (pending?.edit) { pending.controller.abort(); pending = null; }
+        stopFields({clearObjective: true});
+        if (!recovery) void read({recovery: true, message, focus, bundle: true});
+        else {
+          feedback("Couldn’t load the current goal.");
+          controls();
+        }
+        return;
+      }
+      for (const {row, field} of selections) {
+        entries.get(row.id).values[field] = {scope: source.scope, failed: true};
+      }
+    } finally {
+      if (reading === fieldReads) {
+        reading.active--;
+        reading.bundle = null;
+        renderEntries();
+        advanceFields(reading);
+      }
+    }
+  }
 
   async function readEntryField(reading, entry, field) {
     const {resume, recovery, message, focus, page: source} = reading;
@@ -698,7 +776,7 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
   // The negotiated client validates structure and owns the read deadline.
   // Keep the initiating page, cut and field attached to this dialog read.
   async function read({cursor, selection, message = "", initial = false, recovery = false, focus,
-    editDraft, resume} = {}) {
+    editDraft, resume, bundle = initial} = {}) {
     if (!dialog.open || !available() || pending || changing) return;
     if (selection && reloadNeeded) return;
     if (selection && !fieldAllowed()) { controls(); return; }
@@ -832,7 +910,8 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
           const retryEdit = loadedPage && editDraft && editing === editDraft && chosen()?.id === editDraft.id &&
             directoryActionAvailable("edit", chosen()) && canWrite() && canEdit();
           if (retryEdit) void editSelected({refreshed: true});
-          if (loadedPage && selectedDetails && !accountingOnly) readFields({recovery, resume, message, focus});
+          if (loadedPage && selectedDetails && !accountingOnly) readFields({recovery, resume, message, focus,
+            bundle: bundle && typeof directory.goalPageWithDetails === "function"});
           if (!retryEdit && available() && dialog.open) restoreGoalFocus(focus);
         }
       }

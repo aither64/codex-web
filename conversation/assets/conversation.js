@@ -16,7 +16,7 @@ export {mountRetryActivity, retryActivityPresentation} from "./retry_activity.js
 import {createAsyncQuestions, bindQuestionAnswerKeyboard} from "./questions.js?v=4";
 export {createAsyncQuestions, asyncQuestionReply, bindQuestionAnswerKeyboard} from "./questions.js?v=4";
 export {refreshPolicy, createRefreshNotice} from "./refresh.js?v=1";
-import {automaticGoalSelection, newGoalDirectoryReadDeadline, newGoalObjectiveReadInterruption} from "./goal-ui.js?v=14";
+import {automaticGoalSelection, blockedGoalPair, markAdvancingGoalReadFailure, newGoalDirectoryReadDeadline, newGoalObjectiveReadInterruption} from "./goal-ui.js?v=14";
 
 const defaultLabels = {
   send: "Send",
@@ -345,30 +345,119 @@ function validateGoalField(payload, selection) {
 }
 
 const goalObjectiveOpen = "goal?view=directory&accounting=true&objective=auto";
+const goalDetailsOpen = "goal?view=directory&accounting=true&details=auto";
+const readStepHeader = "X-Workspace-Read-Step";
+
+const maxReadProgressBytes = 256;
+const readProgressEnvelope = /^[ \t\r\n]*\{[ \t\r\n]*"continuation"[ \t\r\n]*:[ \t\r\n]*"([a-f0-9]{64})"[ \t\r\n]*\}[ \t\r\n]*$/;
+const invalidReadProgress = () => new Error("Invalid conversation read progress");
+
+async function readProgressToken(response, step, signal) {
+  const headers = response.headers;
+  const cache = headers.get("Cache-Control")?.toLowerCase().split(",").map(value => value.trim());
+  if (response.redirected || !response.body || !cache?.includes("no-store") ||
+      !/^application\/json(?:\s*;|$)/i.test(headers.get("Content-Type") || "") ||
+      [...headers.keys()].some(name => name.startsWith("x-workspace-"))) {
+    void response.body?.cancel().catch(() => {});
+    throw invalidReadProgress();
+  }
+  const reader = response.body.getReader(), decoder = new TextDecoder("utf-8", {fatal: true});
+  const cancel = () => { void reader.cancel().catch(() => {}); };
+  signal.addEventListener("abort", cancel, {once: true});
+  try {
+    let bytes = 0, text = "";
+    for (;;) {
+      signal.throwIfAborted();
+      const {done, value} = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > maxReadProgressBytes) throw invalidReadProgress();
+      text += decoder.decode(value, {stream: true});
+    }
+    signal.throwIfAborted();
+    const token = readProgressEnvelope.exec(text + decoder.decode())?.[1];
+    if (!token || token === step) throw invalidReadProgress();
+    return token;
+  } catch {
+    cancel();
+    signal.throwIfAborted();
+    throw invalidReadProgress();
+  } finally {
+    signal.removeEventListener("abort", cancel);
+    reader.releaseLock();
+  }
+}
+
+// Each adapter supplies the exact admitted read. The token stays in this
+// call, and only validated advancement renews its per-step deadline.
+export async function readConversationSteps(readStep, finish, {signal: owner, timeoutMs, onAdvance,
+  deadlineError = () => new Error("Conversation request timed out")} = {}) {
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 0x7fffffff) {
+    throw new TypeError("Invalid conversation read deadline");
+  }
+  const deadline = new AbortController();
+  const signal = owner ? AbortSignal.any([owner, deadline.signal]) : deadline.signal;
+  signal.throwIfAborted();
+  let timer, abort;
+  const renew = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => deadline.abort(deadlineError()), timeoutMs);
+  };
+  const canceled = new Promise((_, reject) => {
+    abort = () => reject(signal.reason);
+    signal.addEventListener("abort", abort, {once: true});
+  });
+  const read = async () => {
+    let step = "1";
+    for (;;) {
+      signal.throwIfAborted();
+      const response = await readStep(step, signal);
+      if (signal.aborted) void response.body?.cancel().catch(() => {});
+      signal.throwIfAborted();
+      if (response.status !== 202) {
+        if (response.redirected || response.ok && response.status !== 200) {
+          void response.body?.cancel().catch(() => {});
+          throw invalidReadProgress();
+        }
+        const result = await finish(response, signal);
+        signal.throwIfAborted();
+        return result;
+      }
+      step = await readProgressToken(response, step, signal);
+      signal.throwIfAborted();
+      onAdvance?.();
+      renew();
+    }
+  };
+  try {
+    renew();
+    return await Promise.race([read(), canceled]);
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", abort);
+  }
+}
 
 export function createConversationClient(options) {
   const target = conversationTarget(options);
   const fetchRequest = options.fetch || globalThis.fetch.bind(globalThis);
-  const request = async (operation, init = {}, expectedStatus) => {
+  const request = async (operation, init = {}, expectedStatus, onAdvance) => {
     const headers = {...(init.headers || {})};
     if (init.body !== undefined) headers["Content-Type"] = "application/json";
     const reading = !init.method || init.method === "GET";
     const directoryMutation = operation === "goal?view=directory" && init.method === "POST";
-    const deadline = reading || directoryMutation ? new AbortController() : null;
     const goalRead = reading && (operation === "goal" || operation.startsWith("goal?"));
-    const combinedGoalRead = reading && operation === goalObjectiveOpen;
+    const combinedGoalRead = reading && (operation === goalObjectiveOpen || operation === goalDetailsOpen);
     const directoryRead = goalRead && operation.startsWith("goal?view=directory");
     const deadlineMs = goalRead ? Math.min(refreshPolicy.readDeadlineMs, refreshPolicy.transcriptDeadlineMs / 2) : 35_000;
-    const timer = deadline ? setTimeout(() => deadline.abort(directoryRead ?
-      newGoalDirectoryReadDeadline() : new Error("Conversation request timed out")), deadlineMs) : null;
-    const signals = [options.signal, init.signal, deadline?.signal].filter(Boolean);
-    const signal = signals.length ? AbortSignal.any(signals) : undefined;
-    let abortListener;
-    const perform = async () => {
-      let response;
+    const deadlineError = directoryRead ? newGoalDirectoryReadDeadline : undefined;
+    const eligibleStep = reading && (operation === "thread/page" || operation.startsWith("thread/page?cursor=") ||
+      operation === goalDetailsOpen || operation.startsWith("goal?view=directory&scope="));
+    const fetchReply = async (signal, step) => {
       try {
-        response = await fetchRequest(joinURLPath(target.apiBase, operation), {
-          credentials: "same-origin", ...init, signal, headers,
+        return await fetchRequest(joinURLPath(target.apiBase, operation), {
+          credentials: "same-origin", ...init, signal,
+          headers: step ? {...headers, [readStepHeader]: step} : headers,
         });
       } catch (error) {
         if (combinedGoalRead && error instanceof TypeError && error.status === undefined) {
@@ -376,6 +465,12 @@ export function createConversationClient(options) {
           throw newGoalObjectiveReadInterruption(error);
         }
         throw error;
+      }
+    };
+    const parseReply = async (response, signal) => {
+      if (eligibleStep && response.status === 202) {
+        void response.body?.cancel().catch(() => {});
+        throw invalidReadProgress();
       }
       const payload = await response.json().catch(error => {
         // An unreadable success can be an interrupted protected write.
@@ -407,6 +502,29 @@ export function createConversationClient(options) {
       }
       return payload;
     };
+    const signals = [options.signal, init.signal].filter(Boolean);
+    if (eligibleStep && options.readSteps === true) {
+      let advanced = false;
+      try {
+        return await readConversationSteps((step, signal) => fetchReply(signal, step), parseReply, {
+          signal: signals.length ? AbortSignal.any(signals) : undefined, timeoutMs: deadlineMs, deadlineError,
+          onAdvance() {
+            advanced = true;
+            onAdvance?.();
+          },
+        });
+      } catch (error) {
+        if (goalRead && advanced) markAdvancingGoalReadFailure(error);
+        throw error;
+      }
+    }
+    const deadline = reading || directoryMutation ? new AbortController() : null;
+    const timer = deadline ? setTimeout(() => deadline.abort(
+      deadlineError?.() ?? new Error("Conversation request timed out")), deadlineMs) : null;
+    if (deadline) signals.push(deadline.signal);
+    const signal = signals.length ? AbortSignal.any(signals) : undefined;
+    let abortListener;
+    const perform = async () => parseReply(await fetchReply(signal), signal);
     try {
       if (!goalRead && !directoryMutation) return await perform();
       // Release a joined refresh or explicit goal control even if fetch or
@@ -424,10 +542,11 @@ export function createConversationClient(options) {
       if (abortListener) signal.removeEventListener("abort", abortListener);
     }
   };
-  const read = (operation, options = {}) => request(operation, {signal: options.signal});
+  const read = (operation, options = {}) => request(operation, {signal: options.signal}, undefined, options.onAdvance);
   const client = {
     thread: (options) => read("thread", options),
-    threadPage: ({cursor, signal} = {}) => read(cursor ? `thread/page?cursor=${encodeURIComponent(cursor)}` : "thread/page", {signal}),
+    threadPage: ({cursor, signal, onAdvance} = {}) => read(
+      cursor ? `thread/page?cursor=${encodeURIComponent(cursor)}` : "thread/page", {signal, onAdvance}),
     activity: (options) => read("activity", options),
     provider: (options) => read("provider", options),
 	goal: (options) => read("goal", options),
@@ -452,6 +571,21 @@ export function createConversationClient(options) {
 	  else if (objective !== null) throw new Error("Invalid goal field response");
 	  return payload;
 	},
+	...(options.readSteps === true ? {async goalPageWithDetails({signal} = {}) {
+	  const payload = await read(goalDetailsOpen, {signal});
+	  if (!exactObjectKeys(payload, ["scope", "goals", "next", "fields"]) || !Array.isArray(payload.fields)) {
+	    throw new Error("Invalid goal directory response");
+	  }
+	  const {fields, ...page} = payload;
+	  validateGoalPage(page, undefined, true);
+	  const pair = blockedGoalPair(page);
+	  const single = pair ? null : automaticGoalSelection(page);
+	  const selections = pair ? [...goalDirectoryFields].flatMap(field => pair.map(row => ({id: row.id, field}))) :
+	    single ? [{id: single.id, field: "objective"}] : [];
+	  if (fields.length !== selections.length) throw new Error("Invalid goal field response");
+	  selections.forEach((selection, index) => validateGoalField(fields[index], {scope: page.scope, ...selection}));
+	  return payload;
+	}} : {}),
 	goalField: async ({scope, id, field, signal} = {}) => {
 	  if (typeof scope !== "string" || !goalDirectoryToken.test(scope) || typeof id !== "string" ||
 	      !goalDirectoryID.test(id) || typeof field !== "string" || !goalDirectoryFields.has(field)) {

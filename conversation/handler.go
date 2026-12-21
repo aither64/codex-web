@@ -62,6 +62,7 @@ type Capabilities struct {
 	RetryActivity   bool
 
 	DurableDeliveryV2 bool
+	ReadSteps         bool
 }
 
 type Handler struct {
@@ -194,14 +195,23 @@ func (handler *Handler) ServeHTTP(response http.ResponseWriter, request *http.Re
 		writeError(response, http.StatusForbidden, "request origin is not allowed")
 		return
 	}
+	step, validStep := ParseReadStep(request.Header)
+	if !validStep || step != "" && !acceptsReadStep(request, operation) {
+		writeError(response, http.StatusBadRequest, "invalid conversation read step")
+		return
+	}
 	if operation != "events" || request.Method != http.MethodGet {
 		operationContext, cancel := context.WithTimeout(request.Context(), handler.operationTimeout)
 		defer cancel()
 		request = request.WithContext(operationContext)
 	}
 	mutation := request.Method != http.MethodGet && request.Method != http.MethodHead
+	stepQuery := ""
+	if step != "" {
+		stepQuery = request.URL.RawQuery
+	}
 	resolved, err := handler.resolver.ResolveBackend(request.Context(), ResolveRequest{
-		ID: id, Operation: operation, Method: request.Method, Mutation: mutation,
+		ID: id, Operation: operation, Method: request.Method, Mutation: mutation, ReadStep: step, ReadStepQuery: stepQuery,
 	})
 	if err != nil {
 		handler.logError(request, fmt.Errorf("resolve conversation: %w", err))
@@ -210,6 +220,10 @@ func (handler *Handler) ServeHTTP(response http.ResponseWriter, request *http.Re
 	}
 	if resolved.Release != nil {
 		defer resolved.Release()
+	}
+	if step != "" && !resolved.Capabilities.ReadSteps {
+		handler.rejectOperation(response, request)
+		return
 	}
 	if resolved.Operations.Verify == nil || resolved.Identity.BackendID == "" || resolved.Identity.ScopeKey == "" || resolved.Identity.ConversationID == "" || !filepath.IsAbs(resolved.Identity.Directory) ||
 		filepath.Clean(resolved.Identity.Directory) != resolved.Identity.Directory ||
@@ -328,6 +342,9 @@ func (handler *Handler) serveOperation(
 		}
 		page, err := reader.ReadPage(ctx, target.Identity, backend.HistoryCursor(cursor))
 		if err != nil {
+			if writeReadProgress(response, request, target, err) {
+				return
+			}
 			var cursorErr *backend.CursorError
 			if errors.As(err, &cursorErr) {
 				status := http.StatusConflict
