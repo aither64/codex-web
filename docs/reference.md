@@ -175,11 +175,12 @@ scope, that exact row ID, and `field: "objective"`.
 The adapter reads the page and at most one objective under the same
 trusted observation. It must keep the original field permission,
 presentation checks, and publication proof. A stale or denied field fails
-the combined request. On `403 goal_field_denied` the selected dialog
-clears the objective and reads the accounting page alone once. Its
-bounded cold recovery still uses the ordinary page and scoped field. Set its
-`goalPageWithObjective` callback only when the serving handler supports
-the opt-in operation. Ordinary and paged reads keep their original shape,
+the combined request. On `403 goal_field_denied` or an interrupted
+combined response, the selected dialog reads the accounting page alone
+once with the current conversation grant. Its bounded cold recovery for
+expiry or typed unavailability still uses the ordinary page and scoped
+field. Set the `goalPageWithObjective` callback only when the serving handler
+supports the opt-in operation. Ordinary and paged reads keep their original shape,
 and Edit still requests its own scoped original wording. Resume readback
 uses the ordinary page and field. A validated receipt gives immediate
 acknowledgment, then the current directory supplies the reported status.

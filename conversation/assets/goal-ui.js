@@ -23,10 +23,17 @@ const resumeAccepted = "Resume accepted. Checking the goal’s status…";
 const resumeUnverified = "Resume accepted. Couldn’t verify the goal’s current status.";
 const directoryResumeUnknown = "Couldn’t confirm the Resume request.";
 const goalDirectoryReadDeadlines = new WeakSet();
+const goalObjectiveReadInterruptions = new WeakSet();
 
 export function newGoalDirectoryReadDeadline() {
   const error = new Error("Conversation request timed out");
   goalDirectoryReadDeadlines.add(error);
+  return error;
+}
+
+export function newGoalObjectiveReadInterruption(cause) {
+  const error = new Error(cause?.message, {cause});
+  goalObjectiveReadInterruptions.add(error);
   return error;
 }
 
@@ -623,7 +630,7 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
         (preview || selectedDetails || field.value === selection.field));
     const unavailable = error => goalDirectoryReadDeadlines.has(error) ||
       error.status === 503 && error.code === "goal_unavailable";
-    let loadedPage = false, loadedObjective = false, withObjective = false, refresh = false;
+    let loadedPage = false, loadedObjective = false, withObjective = false, interruptedObjective = false, refresh = false;
     try {
       let result;
       if (selection) {
@@ -642,13 +649,15 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
           result = await (withObjective ? directory.goalPageWithObjective({signal}) : directory.goalPage(options));
         } catch (error) {
           const fieldDenied = withObjective && error.status === 403 && error.code === "goal_field_denied";
+          interruptedObjective = withObjective && goalObjectiveReadInterruptions.has(error);
+          const accountingOnly = fieldDenied || interruptedObjective;
           if (!current() || !available() ||
-              !(fieldDenied || selectedDetails && (recovery || initial) && unavailable(error))) throw error;
+              !(accountingOnly || selectedDetails && (recovery || initial) && unavailable(error))) throw error;
           if (fieldDenied) {
             editRetired = true;
             retireField();
-            recovery = true;
           }
+          if (accountingOnly) recovery = true;
           withObjective = false;
           result = await directory.goalPage(options);
         }
@@ -705,7 +714,8 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
           loadedObjective = true;
         }
         const notice = typeof message === "function" ? message(result) : message;
-        feedback(notice || (cursor === undefined && !result.goals.length ? "No goal set" : ""));
+        if (interruptedObjective && row) feedback("Couldn’t load the objective.", true);
+        else feedback(notice || (cursor === undefined && !result.goals.length ? "No goal set" : ""));
         if (!selectedDetails || initial) dialog.scrollTop = 0;
       }
     } catch (error) {
@@ -776,9 +786,10 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
             directoryActionAvailable("edit", chosen()) && canWrite() && canEdit()) {
           void editSelected({refreshed: true});
         } else {
-          const readingObjective = loadedPage && !loadedObjective && readSelectedObjective({recovery, focus, resume, message});
+          const readingObjective = loadedPage && !loadedObjective && !interruptedObjective &&
+            readSelectedObjective({recovery, focus, resume, message});
           if (!readingObjective && available() && dialog.open) restoreGoalFocus(focus);
-          if (savedGoals && (loadedPage || selectedObjective)) void readSavedNames({recovery});
+          if (savedGoals && !interruptedObjective && (loadedPage || selectedObjective)) void readSavedNames({recovery});
         }
       }
     }

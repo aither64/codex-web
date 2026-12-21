@@ -16,7 +16,7 @@ export {mountRetryActivity, retryActivityPresentation} from "./retry_activity.js
 import {createAsyncQuestions, bindQuestionAnswerKeyboard} from "./questions.js?v=4";
 export {createAsyncQuestions, asyncQuestionReply, bindQuestionAnswerKeyboard} from "./questions.js?v=4";
 export {refreshPolicy, createRefreshNotice} from "./refresh.js?v=1";
-import {automaticGoalSelection, newGoalDirectoryReadDeadline} from "./goal-ui.js?v=15";
+import {automaticGoalSelection, newGoalDirectoryReadDeadline, newGoalObjectiveReadInterruption} from "./goal-ui.js?v=15";
 
 const defaultLabels = {
   send: "Send",
@@ -344,6 +344,8 @@ function validateGoalField(payload, selection) {
   return payload;
 }
 
+const goalObjectiveOpen = "goal?view=directory&accounting=true&objective=auto";
+
 export function createConversationClient(options) {
   const target = conversationTarget(options);
   const fetchRequest = options.fetch || globalThis.fetch.bind(globalThis);
@@ -354,6 +356,7 @@ export function createConversationClient(options) {
     const directoryMutation = operation === "goal?view=directory" && init.method === "POST";
     const deadline = reading || directoryMutation ? new AbortController() : null;
     const goalRead = reading && (operation === "goal" || operation.startsWith("goal?"));
+    const combinedGoalRead = reading && operation === goalObjectiveOpen;
     const directoryRead = goalRead && operation.startsWith("goal?view=directory");
     const deadlineMs = goalRead ? Math.min(refreshPolicy.readDeadlineMs, refreshPolicy.transcriptDeadlineMs / 2) : 35_000;
     const timer = deadline ? setTimeout(() => deadline.abort(directoryRead ?
@@ -362,10 +365,27 @@ export function createConversationClient(options) {
     const signal = signals.length ? AbortSignal.any(signals) : undefined;
     let abortListener;
     const perform = async () => {
-      const response = await fetchRequest(joinURLPath(target.apiBase, operation), {
-        credentials: "same-origin", ...init, signal, headers,
+      let response;
+      try {
+        response = await fetchRequest(joinURLPath(target.apiBase, operation), {
+          credentials: "same-origin", ...init, signal, headers,
+        });
+      } catch (error) {
+        if (combinedGoalRead && error instanceof TypeError && error.status === undefined) {
+          signal.throwIfAborted();
+          throw newGoalObjectiveReadInterruption(error);
+        }
+        throw error;
+      }
+      const payload = await response.json().catch(error => {
+        // An unreadable success can be an interrupted protected write.
+        // An HTTP refusal still carries its status even without a body.
+        if (combinedGoalRead && response.ok) {
+          signal.throwIfAborted();
+          throw newGoalObjectiveReadInterruption(error);
+        }
+        return {};
       });
-      const payload = await response.json().catch(() => ({}));
       signal?.throwIfAborted();
       if (!response.ok) {
         const error = new Error(payload.error || `Request failed (${response.status})`);
@@ -421,7 +441,7 @@ export function createConversationClient(options) {
 	  return validateGoalPage(await read(`goal?${query}`, {signal}), cursor, accounting);
 	},
 	goalPageWithObjective: async ({signal} = {}) => {
-	  const payload = await read("goal?view=directory&accounting=true&objective=auto", {signal});
+	  const payload = await read(goalObjectiveOpen, {signal});
 	  if (!exactObjectKeys(payload, ["scope", "goals", "next", "objective"])) {
 	    throw new Error("Invalid goal directory response");
 	  }
