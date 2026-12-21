@@ -16,7 +16,7 @@ export {mountRetryActivity, retryActivityPresentation} from "./retry_activity.js
 import {createAsyncQuestions, bindQuestionAnswerKeyboard} from "./questions.js?v=4";
 export {createAsyncQuestions, asyncQuestionReply, bindQuestionAnswerKeyboard} from "./questions.js?v=4";
 export {refreshPolicy, createRefreshNotice} from "./refresh.js?v=1";
-import {newGoalDirectoryReadDeadline} from "./goal-ui.js?v=10";
+import {automaticGoalSelection, newGoalDirectoryReadDeadline} from "./goal-ui.js?v=10";
 
 const defaultLabels = {
   send: "Send",
@@ -419,6 +419,18 @@ export function createConversationClient(options) {
 	  if (cursor !== undefined) query.set("cursor", cursor);
 	  if (accounting) query.set("accounting", "true");
 	  return validateGoalPage(await read(`goal?${query}`, {signal}), cursor, accounting);
+	},
+	goalPageWithObjective: async ({signal} = {}) => {
+	  const payload = await read("goal?view=directory&accounting=true&objective=auto", {signal});
+	  if (!exactObjectKeys(payload, ["scope", "goals", "next", "objective"])) {
+	    throw new Error("Invalid goal directory response");
+	  }
+	  const {objective, ...page} = payload;
+	  validateGoalPage(page, undefined, true);
+	  const row = automaticGoalSelection(page);
+	  if (row) validateGoalField(objective, {scope: page.scope, id: row.id, field: "objective"});
+	  else if (objective !== null) throw new Error("Invalid goal field response");
+	  return payload;
 	},
 	goalField: async ({scope, id, field, signal} = {}) => {
 	  if (typeof scope !== "string" || !goalDirectoryToken.test(scope) || typeof id !== "string" ||

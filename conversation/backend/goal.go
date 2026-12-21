@@ -159,6 +159,34 @@ func (page GoalDirectoryPage) Valid() bool {
 	return true
 }
 
+// AutomaticObjectiveID picks one row only from a complete, validated page.
+func (page GoalDirectoryPage) AutomaticObjectiveID() string {
+	if page.Next != nil {
+		return ""
+	}
+	var active, unfinished string
+	var activeCount, unfinishedCount int
+	for _, row := range page.Goals {
+		switch row.Status {
+		case GoalDirectoryCompleted, GoalDirectoryCancelled, GoalDirectoryReplaced:
+			continue
+		case GoalDirectoryActive:
+			active, activeCount = row.ID, activeCount+1
+		}
+		unfinished, unfinishedCount = row.ID, unfinishedCount+1
+	}
+	switch {
+	case activeCount == 1:
+		return active
+	case unfinishedCount == 1:
+		return unfinished
+	case len(page.Goals) == 1:
+		return page.Goals[0].ID
+	default:
+		return ""
+	}
+}
+
 type GoalDirectoryField string
 
 const (
@@ -198,6 +226,20 @@ func (field GoalDirectoryField) Valid(value *string) bool {
 type GoalDirectoryReader interface {
 	ReadGoalPage(context.Context, Identity, GoalDirectoryContinuation) (GoalDirectoryPage, error)
 	ReadGoalField(context.Context, Identity, GoalDirectoryScope, string, GoalDirectoryField) (*string, error)
+}
+
+// GoalDirectorySelectedObjective comes from independently admitted field
+// evidence on the same observation as the first accounting page.
+type GoalDirectorySelectedObjective struct {
+	Scope GoalDirectoryScope
+	ID    string
+	Value *string
+}
+
+// GoalDirectoryObjectiveReader is the opt-in first-page operation. It returns
+// no objective for an incomplete or ambiguous page and no unproved field.
+type GoalDirectoryObjectiveReader interface {
+	ReadGoalPageWithObjective(context.Context, Identity) (GoalDirectoryPage, *GoalDirectorySelectedObjective, error)
 }
 
 type GoalBudgetUpdate struct {
@@ -296,6 +338,7 @@ func (r StopResult) Complete() bool {
 var (
 	ErrGoalConflict       = errors.New("goal changed; reload the draft")
 	ErrGoalStale          = errors.New("goal directory changed; restart the read")
+	ErrGoalFieldDenied    = errors.New("access to this goal field is denied")
 	ErrGoalMissing        = errors.New("goal is missing from the current directory")
 	ErrGoalUnsupported    = errors.New("goal operation is unsupported")
 	ErrGoalDisabled       = errors.New("goals are disabled")
