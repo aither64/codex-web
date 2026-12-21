@@ -185,6 +185,14 @@ and Edit still requests its own scoped original wording. Resume readback
 uses the ordinary page and field. A validated receipt gives immediate
 acknowledgment, then the current directory supplies the reported status.
 
+The shared selected-details dialog shows the unfinished rows of the current page
+and their own actions. It loads authorized objectives and optional blocked
+fields from the same directory scope, with at most two selected-field reads
+in flight. A combined objective is used directly. History stays separate, and
+field loading does not disable a row action. A host may pass
+`directory.isWorking` and call the view’s `refreshAccess()` when its current
+activity changes or expires. The host still enforces admission for every write.
+
 An application can independently supply
 `BackendTarget.Operations.GoalDirectoryWrite` and the current `GoalWrite`
 grant to offer `POST /goal?view=directory`. Use the usual exact-origin
