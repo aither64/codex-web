@@ -1157,12 +1157,22 @@ func (c *Client) requestWithAdmission(ctx context.Context, method string, params
 			requestErr = fmt.Errorf("%w: %w", requestErr, cause)
 		}
 	}()
-	if c.options.ObserverOnly {
+	scope, guarded := ctx.Value(readyReadKey{}).(readyReadScope)
+	if c.options.ObserverOnly || guarded {
 		switch method {
 		case "project/read", "thread/read", "thread/turns/list", "thread/items/list", "thread/list", "thread/loaded/list", "thread/queue/list", "thread/goal/get":
 		default:
+			if guarded {
+				return errors.New("ready read context cannot mutate or answer a thread")
+			}
 			return errors.New("observer client cannot mutate or answer a thread")
 		}
+	}
+	if guarded {
+		if scope.client != c || scope.generation == 0 || admit != nil {
+			return &TransportError{Err: errConnectionChanged}
+		}
+		return c.requestConnectedGeneration(ctx, scope.generation, method, params, result)
 	}
 	if err := c.Ensure(ctx); err != nil {
 		return err
@@ -5526,6 +5536,28 @@ func (c *Client) Send(
 	)
 }
 
+type readyReadKey struct{}
+
+type readyReadScope struct {
+	client     *Client
+	generation uint64
+}
+
+// ReadyReadContext binds verification and receipt reads to this ready
+// connection generation. An unavailable connection can still serve local
+// receipts. The context never opens a connection or admits a native write.
+func (c *Client) ReadyReadContext() func(context.Context) context.Context {
+	c.connectionMu.Lock()
+	defer c.connectionMu.Unlock()
+	scope := readyReadScope{client: c}
+	if c.connection != nil && c.ready == c.generation && !c.closed && !c.observerFrozen {
+		scope.generation = c.generation
+	}
+	return func(ctx context.Context) context.Context {
+		return context.WithValue(ctx, readyReadKey{}, scope)
+	}
+}
+
 // SendWithOptions submits a client-correlated message with optional App Server
 // turn settings. Model and ReasoningEffort are sent only when this call starts
 // an idle turn. AdditionalContext is valid for both turn/start and turn/steer,
@@ -5535,6 +5567,9 @@ func (c *Client) SendWithOptions(
 	ctx context.Context, threadID, text, clientUserMessageID, actionContext string,
 	options TurnOptions,
 ) (receipt SendReceipt, err error) {
+	if _, guarded := ctx.Value(readyReadKey{}).(readyReadScope); guarded {
+		return SendReceipt{}, errors.New("ready read context cannot send")
+	}
 	ctx = context.WithValue(ctx, deliveryIdentityKey{}, deliveryIdentity{threadID, clientUserMessageID})
 	started := time.Now()
 	defer func() { c.observeDelivery(ctx, "send", started, err) }()
