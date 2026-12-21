@@ -1187,7 +1187,7 @@ class MemoryStorage {
           assert.deepEqual(kinds(f), ["page", "objective", "write", "page", "page", "objective"]);
           assert.equal(f.get("state").textContent, "Active");
           assert.equal(f.get("objective").textContent, "Verified objective");
-          assert.match(f.get("status").textContent, lost ? /Could not confirm the change/ : /^Goal resumed\.$/);
+          assert.match(f.get("status").textContent, lost ? /^Couldn’t confirm the Resume request\.$/ : /^Goal resumed\.$/);
           for (const call of f.calls) call.release?.();
           await tick();
           assert.equal(f.calls.filter(call => call.kind === "write").length, 1);
@@ -1201,6 +1201,58 @@ class MemoryStorage {
           await tick();
           assert.equal(f.calls.filter(call => call.kind === "write").length, 1);
         };
+        const heldResume = mountCold({write: ["body"], page: [null, "body"], objective: [null, "body"]},
+          true, {advance: true});
+        await resumeAndPaint(heldResume);
+        assert.equal(heldResume.get("status").textContent, "Saving…");
+        assert.equal(heldResume.get("objective").textContent, "Verified objective");
+        heldResume.calls.at(-1).release();
+        await tick();
+        assert.equal(heldResume.get("status").textContent, "Resume accepted. Checking the goal’s status…");
+        assert(heldResume.get("details").hidden);
+        assert.equal(heldResume.get("objective").textContent, "Verified objective");
+        assert(heldResume.get("resume").disabled);
+        heldResume.calls.at(-1).release();
+        await tick();
+        assert.equal(heldResume.get("state").textContent, "Active");
+        assert.equal(heldResume.get("status").textContent, "Goal resumed.");
+        assert.equal(heldResume.get("objective").textContent, "Verified objective");
+        assert(heldResume.get("pause").disabled);
+        heldResume.calls.at(-1).release();
+        await tick();
+        assert.deepEqual(kinds(heldResume), ["page", "objective", "write", "page", "objective"]);
+        heldResume.view.invalidate();
+
+        const heldStale = mountCold({page: [null, null, "body"], objective: [null, "stale", "body"]},
+          true, {advance: true, afterStaleStatus: "blocked"});
+        await resumeAndPaint(heldStale);
+        assert.equal(heldStale.get("status").textContent, "Resume accepted. Checking the goal’s status…");
+        assert(heldStale.get("details").hidden, "stale field withdraws the observed status during refresh");
+        assert.equal(heldStale.get("objective").textContent, "Verified objective");
+        heldStale.calls.at(-1).release();
+        await tick();
+        assert.equal(heldStale.get("state").textContent, "Blocked");
+        assert.equal(heldStale.get("status").textContent, "Blocked");
+        heldStale.loseField();
+        heldStale.calls.at(-1).release();
+        await tick();
+        assert(heldStale.get("objective").hidden);
+        assert.equal(heldStale.get("state").textContent, "Blocked");
+        assert.equal(heldStale.get("status").textContent, "Couldn’t load the objective.");
+        heldStale.view.invalidate();
+
+        for (const abandon of [f => f.loseScope(), f => f.get("close").click()]) {
+          const f = mountCold({page: [null, "body"]});
+          await resumeAndPaint(f);
+          assert.equal(f.get("objective").textContent, "Verified objective");
+          abandon(f);
+          f.calls.at(-1).release();
+          await tick();
+          assert.deepEqual(kinds(f), ["page", "objective", "write", "page"]);
+          assert(f.get("objective").hidden);
+          assert.equal(f.get("status").textContent, "");
+        }
+
         for (const firstStale of ["page", "objective", null]) {
           const options = firstStale ? {[firstStale]: [null, "stale"]} : {};
           const f = mountCold(options, true, {advance: true});
@@ -1224,7 +1276,7 @@ class MemoryStorage {
         const sameScope = mountCold({objective: [null, "stale"]}, true, {repeatScope: true});
         await resumeAndPaint(sameScope);
         assert.deepEqual(kinds(sameScope), ["page", "objective", "write", "page", "objective", "page"]);
-        assert.equal(sameScope.get("status").textContent, "Couldn’t load the current goal.");
+        assert.equal(sameScope.get("status").textContent, "Resume accepted. Couldn’t verify the goal’s current status.");
         sameScope.view.invalidate();
         for (const [status, label] of [["blocked", "Blocked"], ["budget_limited", "Goal budget reached"]]) {
           const f = mountCold({objective: [null, "stale", "body"]}, true,
@@ -1263,7 +1315,7 @@ class MemoryStorage {
           const f = mountCold({objective: [null, "stale", "body"]}, true, {wordingChanged});
           await resumeAndPaint(f);
           assert.equal(f.get("objective").textContent, wordingChanged ? "Loading objective…" : "Verified objective");
-          assert.notEqual(f.get("status").textContent, "Goal resumed.");
+          assert.equal(f.get("status").textContent, "Goal resumed.");
           f.get("close").click();
           f.calls.at(-1).release();
           await deadline();
