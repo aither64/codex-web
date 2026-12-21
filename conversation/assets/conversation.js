@@ -2,21 +2,21 @@ import {attachmentIDs, sameAttachments, mountUploads, renderAttachments} from ".
 import {citationCopyText, createCitationMessage} from "./citations.js?v=1";
 export {citationCopyText, createCitationMessage} from "./citations.js?v=1";
 export {attachmentIDs, sameAttachments, mountUploads, renderAttachments, createUploadClient} from "./uploads.js?v=8";
-import {createConversationSync, renderConnectionStatus} from "./sync.js?v=3";
-export {createConversationSync, renderConnectionStatus, connectionMessage} from "./sync.js?v=3";
+import {createConversationSync, renderConnectionStatus} from "./sync.js?v=4";
+export {createConversationSync, renderConnectionStatus, connectionMessage} from "./sync.js?v=4";
 import {refreshPolicy, createRefreshNotice} from "./refresh.js?v=1";
 import {mountRetryControls} from "./retry.js?v=1";
 export {createDeliveryRetryScheduler} from "./delivery_retry.js?v=1";
 import {createDeliveryRetryScheduler} from "./delivery_retry.js?v=1";
 import {createDeliverySender, mountDeliveryStatuses, deliveryStatusPresentation, validateDeliveryCollection, validateDeliveryStatusV2, validateDeliveryCollectionV2} from "./deliveries.js?v=5";
 export {mountDeliveryStatuses, validateDeliveryStatus, validateDeliveryCollection, deliveryStatusPresentation} from "./deliveries.js?v=5";
-export {mountGoalView, validGoalSnapshot, sameGoalIntent} from "./goal-ui.js?v=14";
+export {mountGoalView, validGoalSnapshot, sameGoalIntent} from "./goal-ui.js?v=15";
 export {mountRetryControls, retryStatusText} from "./retry.js?v=1";
 export {mountRetryActivity, retryActivityPresentation} from "./retry_activity.js?v=2";
 import {createAsyncQuestions, bindQuestionAnswerKeyboard} from "./questions.js?v=4";
 export {createAsyncQuestions, asyncQuestionReply, bindQuestionAnswerKeyboard} from "./questions.js?v=4";
 export {refreshPolicy, createRefreshNotice} from "./refresh.js?v=1";
-import {automaticGoalSelection, blockedGoalPair, markAdvancingGoalReadFailure, newGoalDirectoryReadDeadline, newGoalObjectiveReadInterruption} from "./goal-ui.js?v=14";
+import {automaticGoalSelection, blockedGoalPair, markAdvancingGoalReadFailure, newGoalDirectoryReadDeadline, newGoalObjectiveReadInterruption} from "./goal-ui.js?v=15";
 
 const defaultLabels = {
   send: "Send",

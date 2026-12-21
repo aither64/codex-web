@@ -1229,8 +1229,11 @@ provides `refresh()`, coalesced `scheduleRefresh(delay)`, `retry()`, and
 `destroy()`. Call `destroy()` when unmounting. `live: false` disables background
 polling and streaming; `eventStream: false` selects snapshot polling only.
 
-Refresh cycles expire after 35 seconds and cancel unfinished sibling work when
-they settle. The controller refreshes on reconnection,
+A refresh cycle has a 35-second deadline and cancels unfinished sibling work
+when it settles. A read adapter using `readConversationSteps()` may pass
+the `renewDeadline` callback from `read(signal, {renewDeadline})` as its
+`onAdvance` callback. This renews the deadline only while that read owns the
+current cycle. The controller refreshes on reconnection,
 focus, visibility, pageshow and network restoration, and every 60 seconds while
 visible. It retries failures with backoff and detects stalled advertised
 heartbeats. The event endpoint emits `ready` with `heartbeatIntervalMs: 20000`

@@ -71,6 +71,94 @@ test("a stalled read expires, frees the gate, and cannot overwrite recovery", as
   assert.equal(f.state().status, "connected");
 });
 
+test("validated advances renew the owning sync cycle past its original deadline", async t => {
+  const {readConversationSteps} = await import("../conversation/assets/conversation.js");
+  const requests = [];
+  let owner;
+  const f = await fixture(t, {controller: {
+    eventStream: false,
+    read(signal, context = {}) {
+      owner = signal;
+      return readConversationSteps((step, signal) => {
+        const {promise, resolve} = Promise.withResolvers();
+        requests.push({step, signal, resolve});
+        return promise;
+      }, reply => reply.json(), {signal, timeoutMs: 35_000, onAdvance: context.renewDeadline});
+    },
+  }});
+  await f.clock.advance(0);
+  const originalOwner = owner;
+  const first = "a".repeat(64), second = "b".repeat(64);
+  for (const [index, token] of [first, second].entries()) {
+    await f.clock.advance(30_000);
+    assert(!originalOwner.aborted);
+    assert.equal(owner, originalOwner);
+    requests[index].resolve(Response.json({continuation: token}, {
+      status: 202, headers: {"Cache-Control": "no-store"},
+    }));
+    await settle();
+  }
+  await f.clock.advance(30_000);
+  assert(!owner.aborted);
+  assert.deepEqual(requests.map(({step}) => step), ["1", first, second]);
+  assert(requests.every(({signal}) => !signal.aborted));
+  requests[2].resolve(Response.json("fresh page"));
+  await settle();
+  assert.deepEqual(f.applied, ["fresh page"]);
+});
+
+test("a retired read cannot renew the current cycle or rearm its own timer", async t => {
+  const reads = [];
+  const f = await fixture(t, {controller: {
+    eventStream: false,
+    read(signal, {renewDeadline} = {}) {
+      const {promise, resolve} = Promise.withResolvers();
+      reads.push({signal, renewDeadline, resolve});
+      return promise;
+    },
+  }});
+  await f.clock.advance(0);
+  const retired = reads[0];
+  f.browser.hidden = true; f.emit("visibilitychange");
+  assert(retired.signal.aborted);
+  f.browser.hidden = false; f.emit("visibilitychange");
+  await f.clock.advance(0);
+  const current = reads[1];
+  await f.clock.advance(30_000);
+  const timersBefore = f.clock.timers.size;
+  retired.renewDeadline();
+  assert.equal(f.clock.timers.size, timersBefore);
+  retired.resolve("retired reply");
+  await f.clock.advance(5_000);
+  assert(current.signal.aborted);
+  assert.match(current.signal.reason.message, /refresh timed out/);
+  const timersAfter = f.clock.timers.size;
+  current.renewDeadline();
+  assert.equal(f.clock.timers.size, timersAfter);
+  assert.deepEqual(f.applied, []);
+});
+
+test("a settled read cannot renew the deadline during apply", async t => {
+  let renewDeadline, signal;
+  const applying = Promise.withResolvers();
+  const f = await fixture(t, {
+    apply: () => applying.promise,
+    controller: {
+      eventStream: false,
+      read(readSignal, context = {}) {
+        signal = readSignal;
+        renewDeadline = context.renewDeadline;
+        return "page";
+      },
+    },
+  });
+  await f.clock.advance(30_000);
+  renewDeadline();
+  await f.clock.advance(5_000);
+  assert(signal.aborted);
+  assert.match(signal.reason.message, /refresh timed out/);
+});
+
 test("a failed read retries even when the stream produces no more events", async t => {
   const f = await fixture(t, {read: (_, count) => { if (count === 1) throw new Error("network failed"); return "recovered"; }});
   f.open(); await f.clock.advance(0);
