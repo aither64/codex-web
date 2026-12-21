@@ -1091,6 +1091,9 @@ class MemoryStorage {
                 normal.next = "next_cut";
                 normal.objective = null;
               }
+              if (step === "network") throw new TypeError("Failed to fetch");
+              if (step === "truncated") return new Response("{", {headers: {"Content-Type": "application/json"}});
+              if (step === "truncated-denial") return new Response("{", {status: 403});
               if (step === "deadline") return new Promise(resolve => { call.release = () => resolve(present(normal)); });
               if (step === "transient") return present({code: "goal_unavailable"}, 503);
             }
@@ -1218,7 +1221,7 @@ class MemoryStorage {
           await tick();
           assert.equal(f.calls.filter(call => call.kind === "write").length, 1);
         };
-        for (const mode of ["success", "ambiguous", "paged", "transient", "deadline", "stale", "crossed", "denied", "legacy"]) {
+        for (const mode of ["success", "ambiguous", "paged", "transient", "deadline", "stale", "crossed", "denied", "abort", "legacy"]) {
           const scenario = mountCold({combined: [mode]}, mode !== "legacy", {combined: true});
           await tick();
           if (mode === "deadline") await deadline();
@@ -1240,6 +1243,21 @@ class MemoryStorage {
         assert.deepEqual(kinds(ambiguousFallback), ["combined", "page"]);
         assert(ambiguousFallback.get("objective").hidden);
         ambiguousFallback.view.invalidate();
+
+        for (const interruption of ["network", "truncated"]) {
+          const opening = mountCold({combined: [interruption]}, true, {combined: true});
+          await tick();
+          assert.deepEqual(kinds(opening), ["combined", "page"]);
+          assert.equal(opening.get("state").textContent, "Blocked");
+          assert.equal(opening.get("resume").disabled, false);
+          assert(opening.get("objective").hidden);
+          opening.view.invalidate();
+        }
+        const truncatedDenial = mountCold({combined: ["truncated-denial"]}, true, {combined: true});
+        await tick();
+        assert.deepEqual(kinds(truncatedDenial), ["combined"]);
+        assert(!truncatedDenial.get("dialog").open);
+        truncatedDenial.view.invalidate();
 
         for (const outcome of [null, "denied", "unavailable", "stale", "close"]) {
           const fieldRefusal = mountCold({combined: ["field-denied"],
