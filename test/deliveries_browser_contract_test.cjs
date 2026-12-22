@@ -219,3 +219,19 @@ test("negotiated delivery v2 uses scoped passive status and exact Drop", async (
   status = {...status, version:1, scope};
   await assert.rejects(client.deliveryV2(id, {scope}), /Invalid durable delivery status/);
 });
+
+test("v2 queue status accepts only proved creation sequence without queue ID", async () => {
+  const {validateDeliveryStatusV2, validateDeliveryCollectionV2} = await import("../conversation/assets/deliveries.js");
+  const scope = "selected";
+  const status = {version:2, scope, clientUserMessageId:"12345678-1234-4123-8123-123456789012", sequence:1,
+    mode:"queue", state:"sent", receipt:{eventKind:"future_turn_queued", eventSequence:19}};
+  const collection = {version:2, scope, canEnqueue:false, modes:["queue"], entries:[status]};
+  assert.equal(validateDeliveryStatusV2(status).receipt.queueId, undefined);
+  assert.equal(validateDeliveryCollectionV2(collection).entries[0], status);
+  const receipt = changes => ({...status, receipt:{...status.receipt, ...changes}});
+  assert.equal(validateDeliveryStatusV2(receipt({queueId:"exact-id"})).receipt.queueId, "exact-id");
+  for (const change of [{eventKind:"future_turn_edited"}, {eventSequence:0}, {queueId:null}, {queueId:"bad/id"}]) {
+    assert.throws(() => validateDeliveryStatusV2(receipt(change)), /Invalid/);
+  }
+  assert.throws(() => validateDeliveryStatusV2({...status, mode:"steer"}), /Invalid/);
+});
