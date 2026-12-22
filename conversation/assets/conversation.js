@@ -347,6 +347,7 @@ function validateGoalField(payload, selection) {
 const goalObjectiveOpen = "goal?view=directory&accounting=true&objective=auto";
 const goalDetailsOpen = "goal?view=directory&accounting=true&details=auto";
 const readStepHeader = "X-Workspace-Read-Step";
+const ownerReadLifetime = Symbol("owner read lifetime");
 
 const maxReadProgressBytes = 256;
 const readProgressEnvelope = /^[ \t\r\n]*\{[ \t\r\n]*"continuation"[ \t\r\n]*:[ \t\r\n]*"([a-f0-9]{64})"[ \t\r\n]*\}[ \t\r\n]*$/;
@@ -389,18 +390,20 @@ async function readProgressToken(response, signal) {
 }
 
 // Each adapter supplies the exact admitted read. The token stays in this
-// call, and only validated advancement renews its per-step deadline.
+// call, and only validated advancement renews a per-step deadline.
 export async function readConversationSteps(readStep, finish, {signal: owner, timeoutMs, onAdvance,
   deadlineError = () => new Error("Conversation request timed out")} = {}) {
-  if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 0x7fffffff) {
+  const ownerOnly = owner && timeoutMs === ownerReadLifetime;
+  if (!ownerOnly && (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 0x7fffffff)) {
     throw new TypeError("Invalid conversation read deadline");
   }
-  const deadline = new AbortController();
-  const signal = owner ? AbortSignal.any([owner, deadline.signal]) : deadline.signal;
+  const deadline = ownerOnly ? null : new AbortController();
+  const signal = deadline && owner ? AbortSignal.any([owner, deadline.signal]) : (deadline?.signal ?? owner);
   signal.throwIfAborted();
   const continuations = new Set();
   let timer, abort;
   const renew = () => {
+    if (!deadline) return;
     clearTimeout(timer);
     timer = setTimeout(() => deadline.abort(deadlineError()), timeoutMs);
   };
@@ -510,10 +513,12 @@ export function createConversationClient(options) {
     };
     const signals = [options.signal, init.signal].filter(Boolean);
     if (eligibleStep && options.readSteps === true) {
+      const owner = signals.length ? AbortSignal.any(signals) : undefined;
       let advanced = false;
       try {
         return await readConversationSteps((step, signal) => fetchReply(signal, step), parseReply, {
-          signal: signals.length ? AbortSignal.any(signals) : undefined, timeoutMs: deadlineMs, deadlineError,
+          signal: owner, timeoutMs: operation === goalDetailsOpen && init.signal ? ownerReadLifetime : deadlineMs,
+          deadlineError,
           onAdvance() {
             advanced = true;
             onAdvance?.();
