@@ -187,7 +187,8 @@ export function validateDeliveryStatusV2(value, scope = value?.scope, id = value
       (value.state === "sent" ? !receipt || typeof receipt.eventKind !== "string" ||
         !/^[a-z][a-z0-9_]{0,63}$/.test(receipt.eventKind) || !positiveSafeInteger(receipt.eventSequence) ||
         (value.mode === "steer" || receipt.turnId !== undefined) && !validReceiptId(receipt.turnId) ||
-        (value.mode === "queue" || receipt.queueId !== undefined) && !validReceiptId(receipt.queueId) : receipt !== undefined)) {
+        receipt.queueId !== undefined && !validReceiptId(receipt.queueId) ||
+        value.mode === "queue" && receipt.queueId === undefined && receipt.eventKind !== "future_turn_queued" : receipt !== undefined)) {
     throw new Error("Invalid durable delivery status");
   }
   return value;

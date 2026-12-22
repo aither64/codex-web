@@ -2401,7 +2401,11 @@ by the saved `sequence` and include up to 20 outstanding plus 100 recent
 terminal outcomes. Collection and exact-ID GET are passive. Status includes
 scope, UUID, sequence, mode and state. A `sent` result includes the exact
 native `eventKind` and `eventSequence`, with applicable `turnId` or
-`queueId`. Status omits saved input and private diagnostic details.
+`queueId`. A sent Queue receipt for `future_turn_queued` may omit
+`queueId` when its positive `eventSequence` proves the original creation.
+Use that sequence to match the receipt to the original Queue entry. The
+current Queue read supplies the ID for editing or removing an entry.
+Status omits saved input and private diagnostic details.
 
 DELETE of an exact delivery ID competes with issuance in the provider's
 durable store. A withdrawal returns `withdrawn`, retaining a tombstone

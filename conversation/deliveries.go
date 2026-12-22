@@ -167,7 +167,7 @@ func validDeliveryStatusV2(value backend.DeliveryStatusV2, scope string) bool {
 			(receipt.TurnID == "" || validOpaqueID(receipt.TurnID)) &&
 			(receipt.QueueID == "" || validOpaqueID(receipt.QueueID)) &&
 			(value.Mode != backend.DeliverySteer || receipt.TurnID != "") &&
-			(value.Mode != backend.DeliveryQueue || receipt.QueueID != "")
+			(value.Mode != backend.DeliveryQueue || receipt.QueueID != "" || receipt.EventKind == "future_turn_queued")
 	default:
 		return false
 	}

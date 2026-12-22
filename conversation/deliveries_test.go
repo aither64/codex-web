@@ -339,3 +339,36 @@ func TestDurableDeliveryV2RejectsInputBeforeLockOrProvider(t *testing.T) {
 		t.Fatal("invalid input reached verifier or provider")
 	}
 }
+
+func TestDurableDeliveryV2QueueCreationSequenceWithoutQueueID(t *testing.T) {
+	h, _, target, _ := neutralFixture(t)
+	scope := target.Identity.ScopeKey
+	f := &deliveryFixtureV2{status: backend.DeliveryStatusV2{
+		Version: 2, Scope: scope, ClientUserMessageID: attempt,
+		Sequence: 1, Mode: backend.DeliveryQueue, State: backend.DeliverySent,
+		Receipt: &backend.DeliveryReceiptV2{EventKind: "future_turn_queued", EventSequence: 19},
+	}}
+	target.Operations.DeliveriesV2, target.Capabilities.DurableDeliveryV2 = f, true
+	for _, test := range []struct {
+		name, kind, queueID string
+		sequence            uint64
+		want                int
+	}{
+		{"creation only", "future_turn_queued", "", 19, 200},
+		{"proved ID", "future_turn_queued", "queue-id", 19, 200},
+		{"edited event is not a creation", "future_turn_edited", "", 19, 503},
+		{"missing sequence", "future_turn_queued", "", 0, 503},
+		{"invalid ID", "future_turn_queued", "bad/id", 19, 503},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f.status.Receipt = &backend.DeliveryReceiptV2{EventKind: test.kind, EventSequence: test.sequence, QueueID: test.queueID}
+			w := callNeutral(h, "GET", "deliveries/"+attempt, "")
+			if w.Code != test.want {
+				t.Fatalf("status = %d, want %d", w.Code, test.want)
+			}
+			if test.want == 200 && strings.Contains(w.Body.String(), "queueId") != (test.queueID != "") {
+				t.Fatal("queue identity was changed")
+			}
+		})
+	}
+}
