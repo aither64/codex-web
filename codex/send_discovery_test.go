@@ -25,6 +25,7 @@ type sendDiscoveryPeer struct {
 	items                       []threadItemEntry
 	width, budget, pages, sends int
 	cancel                      context.CancelFunc
+	cancelRead                  bool
 	cursors                     []string
 	transform                   func(string, map[string]any)
 	lastSend                    map[string]any
@@ -60,6 +61,13 @@ func newSendDiscoveryPeer(t *testing.T, count int) (*sendDiscoveryPeer, string) 
 			result := map[string]any{}
 			switch method {
 			case "thread/read":
+				if p.cancelRead {
+					cancel := p.cancel
+					p.cancelRead = false
+					p.mu.Unlock()
+					cancel()
+					continue
+				}
 				if value, ok := params["includeTurns"].(bool); !ok || value {
 					p.mu.Unlock()
 					return fmt.Errorf("discovery did not request native metadata-only shape: %v", params)
@@ -648,17 +656,17 @@ func TestSendDiscoverySameThreadGlobalHintLimit(t *testing.T) {
 	}
 	extra := &sendDiscovery{key: sendDiscoveryKey{clientID: "extra"}}
 	c.saveSendDiscovery("thread", extra)
-	if len(c.sendDiscoveries) != pageCursorLimit || c.takeSendDiscovery("thread", oldest) != nil {
+	if len(c.sendDiscoveries) != pageCursorLimit || c.takeSendDiscovery("thread", oldest, false) != nil {
 		t.Fatal("same-thread hints escaped global eviction")
 	}
-	if got := c.takeSendDiscovery("thread", replacement.key); got != replacement {
+	if got := c.takeSendDiscovery("thread", replacement.key, false); got != replacement {
 		t.Fatal("replaced hint remained authoritative")
 	}
 	extra.lastUsed = time.Now().Add(-pageCursorIdle - time.Second)
-	if got := c.takeSendDiscovery("thread", extra.key); got != nil {
+	if got := c.takeSendDiscovery("thread", extra.key, false); got != nil {
 		t.Fatal("expired hint survived lookup")
 	}
-	if got := c.takeSendDiscovery("other-thread", sendDiscoveryKey{clientID: "2"}); got != nil {
+	if got := c.takeSendDiscovery("other-thread", sendDiscoveryKey{clientID: "2"}, false); got != nil {
 		t.Fatal("hint crossed thread identity")
 	}
 	c.Close()
