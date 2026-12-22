@@ -146,8 +146,9 @@ test("a step expiry cancels an incomplete body and owner retirement fences late 
   }
 });
 
-test("the qualified Goals client validates one closed bundle across steps and leaves the opening summary one-shot", async () => {
+test("the qualified Goals client validates one closed bundle across slow steps and leaves the opening summary one-shot", async t => {
   const {createConversationClient} = await sdk;
+  t.mock.timers.enable({apis: ["setTimeout"]});
   const rows = ["1".repeat(32), "2".repeat(32)].map(id => ({
     id, status: "blocked", revision: "1", locked: false, turns: "0", parent: null, replacedBy: null,
   }));
@@ -157,22 +158,53 @@ test("the qualified Goals client validates one closed bundle across steps and le
     scope, id, field, value: index === 1 && field === "wait_for" ? null : "fixture literal",
   })));
   const calls = [];
-  let result = {...page, fields};
+  let firstHop = Promise.withResolvers(), lastHop = Promise.withResolvers();
+  let result = {...page, fields}, direct = false;
   const client = createConversationClient({id: "fixture", readSteps: true, fetch: async (target, options) => {
     const query = new URL(target, "https://example.test").searchParams;
     const step = new Headers(options.headers).get("X-Workspace-Read-Step");
     calls.push({query: query.toString(), step});
     if (query.has("objective")) return Response.json({...page, objective: null});
-    if (query.has("details")) return step === "1" ? progress(first) : Response.json(result);
+    if (query.has("details")) {
+      if (step === "1") {
+        await firstHop?.promise;
+        return direct ? Response.json(result) : progress(first);
+      }
+      await lastHop?.promise;
+      return Response.json(result);
+    }
     assert.fail("unexpected request");
   }});
   assert.equal((await client.goalPageWithObjective()).objective, null);
-  assert.deepEqual(await client.goalPageWithDetails(), {...page, fields});
+  const owner = new AbortController();
+  const bundle = client.goalPageWithDetails({signal: owner.signal});
+  // Observe rejection immediately so the old deadline fails this test directly.
+  void bundle.catch(() => {});
+  await tick();
+  t.mock.timers.tick(10_001);
+  firstHop.resolve();
+  await tick();
+  t.mock.timers.tick(10_001);
+  lastHop.resolve();
+  assert.deepEqual(await bundle, {...page, fields});
+  firstHop = lastHop = null;
   assert.deepEqual(calls, [
     {query: "view=directory&accounting=true&objective=auto", step: null},
     {query: "view=directory&accounting=true&details=auto", step: "1"},
     {query: "view=directory&accounting=true&details=auto", step: first},
   ]);
+  direct = true;
+  firstHop = Promise.withResolvers();
+  const firstReply = client.goalPageWithDetails({signal: owner.signal});
+  void firstReply.catch(() => {});
+  await tick();
+  t.mock.timers.tick(10_001);
+  firstHop.resolve();
+  assert.deepEqual(await firstReply, {...page, fields});
+  assert.equal(calls.length, 4);
+  assert.equal(calls.at(-1).step, "1");
+  firstHop = null;
+  direct = false;
   for (const bad of [fields.slice(0, 5), [{...fields[0], scope: "crossed"}, ...fields.slice(1)],
     [fields[1], fields[0], ...fields.slice(2)], [{...fields[0], value: null}, ...fields.slice(1)]]) {
     result = {...page, fields: bad};
@@ -184,6 +216,129 @@ test("the qualified Goals client validates one closed bundle across steps and le
   }});
   assert.equal(old.goalPageWithDetails, undefined);
   await assert.rejects(old.goalField({scope, id: rows[0].id, field: "objective"}), /Invalid conversation read progress/);
+});
+
+test("owner cancellation still stops a qualified Goal bundle before headers or during either body", async t => {
+  const {createConversationClient} = await sdk;
+  t.mock.timers.enable({apis: ["setTimeout"]});
+  for (const stage of ["headers", "progress body", "terminal body"]) {
+    const owner = new AbortController();
+    const reason = new Error("Goal view retired"), held = Promise.withResolvers();
+    let requestSignal, calls = 0, bodyCanceled = false, parsing = false;
+    const client = createConversationClient({id: "fixture", readSteps: true, fetch: async (_, {headers, signal}) => {
+      calls++;
+      assert.equal(headers["X-Workspace-Read-Step"], "1");
+      requestSignal = signal;
+      if (stage === "headers") return held.promise;
+      if (stage === "progress body") return response(new ReadableStream({cancel() { bodyCanceled = true; }}));
+      const reply = Response.json({});
+      reply.json = () => { parsing = true; return held.promise; };
+      return reply;
+    }});
+    const pending = client.goalPageWithDetails({signal: owner.signal});
+    const check = assert.rejects(pending, error => error === reason);
+    await tick();
+    if (stage === "terminal body") assert(parsing);
+    owner.abort(reason);
+    assert(requestSignal.aborted);
+    await check;
+    if (stage === "headers") held.resolve(progress(first));
+    if (stage === "progress body") assert(bodyCanceled);
+    if (stage === "terminal body") held.resolve({});
+    await tick();
+    assert.equal(calls, 1);
+  }
+});
+
+test("either signal can cancel a qualified Goal bundle with a per-call owner", async t => {
+  const {createConversationClient} = await sdk;
+  t.mock.timers.enable({apis: ["setTimeout"]});
+  for (const source of ["client", "dialog"]) {
+    const clientLifetime = new AbortController();
+    const dialogLifetime = new AbortController();
+    const held = Promise.withResolvers();
+    let requestSignal, calls = 0;
+    const client = createConversationClient({
+      id: "fixture", readSteps: true, signal: clientLifetime.signal,
+      fetch: async (_, {headers, signal}) => {
+        calls++;
+        assert.equal(headers["X-Workspace-Read-Step"], "1");
+        requestSignal = signal;
+        return held.promise;
+      },
+    });
+    const reason = new Error(`${source} closed`);
+    const pending = client.goalPageWithDetails({signal: dialogLifetime.signal});
+    const check = assert.rejects(pending, error => error === reason);
+    await tick();
+    t.mock.timers.tick(10_001);
+    assert(!requestSignal.aborted);
+    const [canceled, remaining] = source === "client" ? [clientLifetime, dialogLifetime] : [dialogLifetime, clientLifetime];
+    canceled.abort(reason);
+    assert.equal(requestSignal.reason, reason);
+    assert(!remaining.signal.aborted);
+    await check;
+    held.resolve(progress(first));
+    await tick();
+    assert.equal(calls, 1);
+  }
+});
+
+test("the owner-bound bundle surfaces a resource refusal without issuing another read", async () => {
+  const {createConversationClient} = await sdk;
+  const owner = new AbortController(), seen = [];
+  const client = createConversationClient({id: "fixture", readSteps: true, fetch: async (_, {headers}) => {
+    const step = headers["X-Workspace-Read-Step"];
+    seen.push(step);
+    return step === "1" ? progress(first) : Response.json({code: "goal_unavailable"}, {status: 503});
+  }});
+  await assert.rejects(client.goalPageWithDetails({signal: owner.signal}), {status: 503, code: "goal_unavailable"});
+  assert.deepEqual(seen, ["1", first]);
+});
+
+test("the owner-bound bundle does not renew invalid progress", async () => {
+  const {createConversationClient} = await sdk;
+  const owner = new AbortController();
+  let calls = 0;
+  const client = createConversationClient({id: "fixture", readSteps: true, fetch: async () => {
+    calls++;
+    return progress(first, {"Cache-Control": "private"});
+  }});
+  await assert.rejects(client.goalPageWithDetails({signal: owner.signal}), /Invalid conversation read progress/);
+  assert.equal(calls, 1);
+});
+
+test("other operations and a qualified bundle without an owner keep their deadlines", async t => {
+  const {createConversationClient} = await sdk;
+  t.mock.timers.enable({apis: ["setTimeout"]});
+  const {signal} = new AbortController();
+  const scope = "fixture_scope", id = "1".repeat(32);
+  let requestSignal;
+  const fetch = (_, options) => {
+    ({signal: requestSignal} = options);
+    return new Promise(() => {});
+  };
+  const client = createConversationClient({id: "fixture", readSteps: true, fetch});
+  const clientWithSignal = createConversationClient({id: "fixture", readSteps: true, fetch, signal});
+  const legacy = createConversationClient({id: "fixture", fetch});
+  for (const [start, deadline] of [
+    [() => client.goalPageWithDetails(), 10_000],
+    [() => clientWithSignal.goalPageWithDetails(), 10_000],
+    [() => client.goalPageWithObjective({signal}), 10_000],
+    [() => client.goalField({scope, id, field: "objective", signal}), 10_000],
+    [() => client.threadPage({signal}), 35_000],
+    [() => client.mutateGoalDirectory({scope, id, action: "resume"}, {signal}), 35_000],
+    [() => legacy.goal({signal}), 10_000],
+  ]) {
+    const expired = assert.rejects(start(), /timed out/);
+    await tick();
+    t.mock.timers.tick(deadline - 1);
+    assert(!requestSignal.aborted);
+    t.mock.timers.tick(1);
+    assert(requestSignal.aborted);
+    assert(!signal.aborted);
+    await expired;
+  }
 });
 
 test("qualified read opt-in preserves writes and delivers exact field refs on the same GET", async () => {

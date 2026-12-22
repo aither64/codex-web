@@ -218,6 +218,12 @@ against the displayed scope and rows before using it. A denied or incomplete
 bundle supplies no literals. The summary and its actions are available while
 the bundle is pending.
 
+Pass the current dialog's abort signal to `goalPageWithDetails({signal})` and
+abort it when the dialog closes or loses its scope. That per-call signal
+replaces the SDK step timer for this stepped bundle. A client-wide signal can
+also cancel the read. Calls without a per-call signal retain the ordinary step
+deadline, including clients with a client-wide signal.
+
 An application can independently supply
 `BackendTarget.Operations.GoalDirectoryWrite` and the current `GoalWrite`
 grant to offer `POST /goal?view=directory`. Use the usual exact-origin
