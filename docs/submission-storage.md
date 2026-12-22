@@ -83,14 +83,25 @@ original cancellation or transport cause. The next explicit call on the same
 client and exact thread/message/text/action/options continues after completed,
 validated pages. The method never captures, queues, resumes or sends input.
 
-Hints contain cursors, validation identities and receipt-matching state, not
-message bodies. They expire after 30 idle minutes and the client retains at most
-256 exact thread/message/text/action/options hints in total. Alternating requests
-on one thread retain separate progress; eviction or a new client safely restarts
-discovery. Rollout identity, connection generation, file replacement/truncation
-and the saved prefix-tail check validate continuation. A materialized local rollout is required. A changed
-lookup tuple starts a separate proof. No cursor is persisted and there is no
-background continuation or protocol/storage change.
+`SendAttemptedWithOptionsIndexed` adds an opt-in for callers checking successive
+messages on one thread. It requires a nonempty client message ID. The same
+locked walk collects native message identities while checking the exact attempt.
+A completed negative can retain that index for the next lookup. A later miss
+still requires a current source and a fresh head check through the previous
+anchor. An indexed hit uses the original exact receipt proof. An input
+discovered during the head check is matched against the original text and its
+older neighbor, including across page boundaries. The durable attempt and queue
+checks still run before and after the proof.
+
+Hints retain cursors, validation identities, text digests and receipt-matching
+state. The client keeps up to 256 hints in total, including at most one shared
+index and one indexed exact checkpoint per thread, and expires idle hints after
+30 minutes. An interrupted refresh of the shared index stays shared until it
+finds an exact match. An exact checkpoint keeps its thread, message ID, text,
+action and options. A new client or eviction restarts discovery. Rollout identity, connection generation, file replacement or
+truncation, and the saved prefix-tail check validate continuation. A materialized
+local rollout is required. The client keeps this state in memory and performs
+discovery only when a caller requests it.
 
 A negative requires the complete history and a fresh head catch-up through the
 saved anchor. Reusing a completed negative still checks source identity, appended
@@ -99,7 +110,7 @@ reconciliation and returns an unknown-outcome error rather than absence.
 Prepared, submitting and accepted sends retain the existing attempt semantics.
 An exact history match imports its accepted receipt through the same atomic
 store path as the original method, including adjacent-item steer classification.
-Neither method provides execution admission or protects against unmanaged
+These methods provide no execution admission or protection against unmanaged
 concurrent native writers. Callers retain their existing capture, permission,
 preparation and send ordering after a complete negative.
 

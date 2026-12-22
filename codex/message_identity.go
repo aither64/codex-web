@@ -51,12 +51,19 @@ type messageIdentityRecord struct {
 }
 
 func (hint *sendDiscovery) visit(match *sentMessageMatch, entry threadItemEntry, clientID, text string) (bool, error) {
-	if hint.identities == nil {
-		return match.visit(entry, clientID, text)
+	if hint.identities != nil {
+		hint.indexMessageIdentity(entry)
 	}
+	if hint.key.identities {
+		return false, nil
+	}
+	return match.visit(entry, clientID, text)
+}
+
+func (hint *sendDiscovery) indexMessageIdentity(entry threadItemEntry) {
 	id := stringValue(entry.Item["clientId"])
 	if stringValue(entry.Item["type"]) != "userMessage" || id == "" {
-		return false, nil
+		return
 	}
 	canonical, err := userMessageText(entry.Item)
 	record := messageIdentityRecord{
@@ -67,7 +74,21 @@ func (hint *sendDiscovery) visit(match *sentMessageMatch, entry threadItemEntry,
 		record.invalid = true
 	}
 	hint.identities[id] = record
-	return false, nil
+}
+
+// The caller holds the queue lock. A previously indexed ID still needs its
+// exact walk. A candidate miss borrows the shared proof to refresh the head
+// and match a newly appended input and its neighbor.
+func (c *Client) takeIndexedAbsence(threadID string, key sendDiscoveryKey) *sendDiscovery {
+	hint := c.takeSendDiscovery(threadID, sendDiscoveryKey{identities: true}, true)
+	if hint == nil {
+		return nil
+	}
+	if _, present := hint.identities[key.clientID]; present {
+		c.saveSendDiscovery(threadID, hint)
+		return nil
+	}
+	return hint
 }
 
 // FindMessageIdentityResumable has FindMessageIdentity's read-only semantics,
@@ -84,10 +105,11 @@ func (c *Client) FindMessageIdentityResumable(ctx context.Context, threadID, cli
 		return MessageIdentity{}, false, err
 	}
 	defer lock.Unlock()
-	hint, err := c.discoverSendHistory(ctx, threadID, "", "", sendDiscoveryKey{identities: true})
+	hint, err := c.discoverSendHistory(ctx, threadID, "", "", sendDiscoveryKey{identities: true}, false)
 	if err != nil {
 		return MessageIdentity{}, false, err
 	}
+	c.saveSendDiscovery(threadID, hint)
 	record, found := hint.identities[clientID]
 	if found && (record.invalid || record.textDigest != queueTextDigest(text)) {
 		return MessageIdentity{}, false, errors.New("native message identity is malformed or conflicting")

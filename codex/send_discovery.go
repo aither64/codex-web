@@ -34,24 +34,26 @@ func discoveryAnchor(entry threadItemEntry) sendDiscoveryAnchor {
 }
 
 type sendDiscoveryCatchup struct {
-	walk         threadItemWalk
-	target, head sendDiscoveryAnchor
+	walk          threadItemWalk
+	target, head  sendDiscoveryAnchor
+	targetReached bool
 }
 
 type sendDiscovery struct {
-	key          sendDiscoveryKey
-	source       sendDiscoverySource
-	walk         threadItemWalk
-	match        sentMessageMatch
-	identities   map[string]messageIdentityRecord
-	head         sendDiscoveryAnchor
-	complete     bool
-	negativeSize int64
-	catchup      *sendDiscoveryCatchup
-	lastUsed     time.Time
+	key            sendDiscoveryKey
+	source         sendDiscoverySource
+	walk           threadItemWalk
+	match          sentMessageMatch
+	identities     map[string]messageIdentityRecord
+	head           sendDiscoveryAnchor
+	complete       bool
+	negativeProven bool
+	negativeSize   int64
+	catchup        *sendDiscoveryCatchup
+	lastUsed       time.Time
 }
 
-func (c *Client) takeSendDiscovery(threadID string, key sendDiscoveryKey) *sendDiscovery {
+func (c *Client) takeSendDiscovery(threadID string, key sendDiscoveryKey, negativeOnly bool) *sendDiscovery {
 	c.sendDiscoveryMu.Lock()
 	defer c.sendDiscoveryMu.Unlock()
 	now := time.Now()
@@ -62,8 +64,8 @@ func (c *Client) takeSendDiscovery(threadID string, key sendDiscoveryKey) *sendD
 	}
 	lookup := sendDiscoveryLookup{threadID, key}
 	hint := c.sendDiscoveries[lookup]
-	delete(c.sendDiscoveries, lookup)
-	if hint != nil && hint.key == key {
+	if hint != nil && hint.key == key && (!negativeOnly || hint.negativeProven) {
+		delete(c.sendDiscoveries, lookup)
 		return hint
 	}
 	return nil
@@ -76,6 +78,15 @@ func (c *Client) saveSendDiscovery(threadID string, hint *sendDiscovery) {
 		return
 	}
 	lookup := sendDiscoveryLookup{threadID, hint.key}
+	if hint.identities != nil && !hint.key.identities {
+		// Indexed lookups keep one exact checkpoint alongside the shared index.
+		// A different UUID can start another full walk after an indexed hit.
+		for id, entry := range c.sendDiscoveries {
+			if id.threadID == threadID && !id.key.identities && entry.identities != nil {
+				delete(c.sendDiscoveries, id)
+			}
+		}
+	}
 	// Replacing this exact hint must not evict another request at the global cap.
 	delete(c.sendDiscoveries, lookup)
 	for len(c.sendDiscoveries) >= pageCursorLimit {
@@ -132,6 +143,27 @@ func (source sendDiscoverySource) valid(current sendDiscoverySource) bool {
 // Incomplete proof always returns an error. This method never submits input.
 func (c *Client) SendAttemptedWithOptionsResumable(
 	ctx context.Context, threadID, text, clientID, action string, options TurnOptions,
+) (bool, error) {
+	return c.sendAttemptedWithOptionsResumable(ctx, threadID, text, clientID, action, options, false)
+}
+
+// SendAttemptedWithOptionsIndexed has the same resumable receipt proof as
+// SendAttemptedWithOptionsResumable. A complete negative also retains a
+// per-thread identity index, so later calls can prove absence by validating
+// the same source and refreshing the native head under the queue lock.
+// A nonempty client ID is required. Indexed hits still require exact receipt
+// proof. This method never sends.
+func (c *Client) SendAttemptedWithOptionsIndexed(
+	ctx context.Context, threadID, text, clientID, action string, options TurnOptions,
+) (bool, error) {
+	if clientID == "" {
+		return false, errors.New("indexed send discovery requires a client message ID")
+	}
+	return c.sendAttemptedWithOptionsResumable(ctx, threadID, text, clientID, action, options, true)
+}
+
+func (c *Client) sendAttemptedWithOptionsResumable(
+	ctx context.Context, threadID, text, clientID, action string, options TurnOptions, indexAbsence bool,
 ) (found bool, err error) {
 	normalized, err := normalizeTurnOptions(options)
 	if err != nil {
@@ -147,9 +179,12 @@ func (c *Client) SendAttemptedWithOptionsResumable(
 	if err != nil || found {
 		return found, err
 	}
-	hint, err := c.discoverSendHistory(ctx, threadID, text, clientID, key)
+	hint, err := c.discoverSendHistory(ctx, threadID, text, clientID, key, indexAbsence)
 	if err != nil {
 		return false, err
+	}
+	if !hint.match.found {
+		defer c.saveSendDiscovery(threadID, hint)
 	}
 
 	if err := ctx.Err(); err != nil {
@@ -162,6 +197,11 @@ func (c *Client) SendAttemptedWithOptionsResumable(
 		return found, err
 	}
 	if !hint.match.found {
+		if indexAbsence && hint.identities != nil {
+			// Transfer the complete proof to the shared key. Exact and shared
+			// lookups must never hold mutable copies of the same walk.
+			hint.key = sendDiscoveryKey{identities: true}
+		}
 		return false, nil
 	}
 	if err := c.recordSendAttemptWithReceipt(threadID, clientID, text, action, hint.match.receipt.Steered, options, &hint.match.receipt); err != nil {
@@ -172,8 +212,11 @@ func (c *Client) SendAttemptedWithOptionsResumable(
 
 // Both receipt discovery and read-only identity indexing use the same validated
 // native pages, append catch-up and disposable cancellation checkpoints.
-func (c *Client) discoverSendHistory(ctx context.Context, threadID, text, clientID string, key sendDiscoveryKey) (_ *sendDiscovery, err error) {
-	hint := c.takeSendDiscovery(threadID, key)
+func (c *Client) discoverSendHistory(ctx context.Context, threadID, text, clientID string, key sendDiscoveryKey, indexAbsence bool) (_ *sendDiscovery, err error) {
+	hint := c.takeSendDiscovery(threadID, key, false)
+	if hint == nil && indexAbsence {
+		hint = c.takeIndexedAbsence(threadID, key)
+	}
 	source, err := c.sendDiscoverySource(ctx, threadID)
 	if err != nil {
 		if hint != nil {
@@ -181,21 +224,30 @@ func (c *Client) discoverSendHistory(ctx context.Context, threadID, text, client
 		}
 		return nil, err
 	}
+	borrowed := false
 	if hint == nil || !hint.source.valid(source) {
 		hint = &sendDiscovery{key: key, source: source, walk: newThreadItemWalk()}
-		if key.identities {
+		if key.identities || indexAbsence {
 			hint.identities = make(map[string]messageIdentityRecord)
 		}
 	} else {
 		// Appended bytes may now belong to the retained proof. Future calls
 		// must validate this newer prefix, not just the original file length.
 		hint.source = source
+		borrowed = hint.key.identities && !key.identities
+		hint.key = key
 	}
 	// Malformed pages, identity conflicts and failed durable writes discard the
 	// hint. Cancellation/transport failures keep only earlier completed pages.
 	defer func() {
+		if borrowed && !hint.match.found {
+			// A head refresh without an exact match is still shared proof.
+			// Its cursor may advance, but only a fresh completed check can
+			// prove absence. A match keeps its exact adjacency checkpoint.
+			hint.key = sendDiscoveryKey{identities: true}
+		}
 		var transport *TransportError
-		if (err == nil && !hint.match.found) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.As(err, &transport) {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.As(err, &transport) {
 			c.saveSendDiscovery(threadID, hint)
 		}
 	}()
@@ -222,6 +274,7 @@ func (c *Client) discoverSendHistory(ctx context.Context, threadID, text, client
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	hint.negativeProven = !hint.match.found
 	return hint, nil
 }
 
@@ -293,22 +346,25 @@ func (c *Client) catchupSendDiscovery(ctx context.Context, threadID, text, clien
 		head = discoveryAnchor(entries[0])
 	}
 	match := hint.match
-	reached := false
+	reached := pass.targetReached
+	indexedMatch := hint.identities != nil && !hint.key.identities
 	for _, entry := range entries {
 		anchor := discoveryAnchor(entry)
-		if anchor.itemID == pass.target.itemID {
-			if anchor != pass.target {
-				return false, errors.New("send discovery head anchor changed turn")
+		if !reached {
+			if anchor.itemID == pass.target.itemID {
+				if anchor != pass.target {
+					return false, errors.New("send discovery head anchor changed turn")
+				}
+				reached = true
+			} else if _, exists := hint.walk.seenIDs[anchor.itemID]; exists {
+				return false, errors.New("send discovery head anchor reordered")
 			}
-			reached = true
-		} else if _, exists := hint.walk.seenIDs[anchor.itemID]; exists {
-			return false, errors.New("send discovery head anchor reordered")
 		}
 		stop, err := hint.visit(&match, entry, clientID, text)
 		if err != nil {
 			return false, err
 		}
-		if stop || reached {
+		if stop || (reached && !(indexedMatch && match.found)) {
 			break
 		}
 	}
@@ -321,11 +377,13 @@ func (c *Client) catchupSendDiscovery(ctx context.Context, threadID, text, clien
 	}
 	hint.source = source
 	pass.walk.commit(entries, next)
-	pass.head, hint.match = head, match
+	pass.head, pass.targetReached, hint.match = head, reached, match
 	if match.done {
 		return true, nil
 	}
-	if !reached && next != nil {
+	// An exact input observed at the old anchor still needs its older
+	// neighbor to classify Steer, even if the neighbor is on another page.
+	if next != nil && (!reached || (indexedMatch && match.found)) {
 		return false, nil
 	}
 	if next == nil && match.found {
