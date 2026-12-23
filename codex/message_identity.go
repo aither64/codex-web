@@ -91,6 +91,40 @@ func (c *Client) takeIndexedAbsence(threadID string, key sendDiscoveryKey) *send
 	return hint
 }
 
+// AdvanceMessageIdentityIndex warms the per-thread index on this ready client.
+// A successful incomplete call saves one validated native item page. A
+// successful complete call means the index is warm. Neither result proves
+// message absence or grants admission to send. Exact lookup and Send still
+// refresh the native head under their usual proof and admission checks.
+func (c *Client) AdvanceMessageIdentityIndex(ctx context.Context, threadID string) (complete bool, err error) {
+	if threadID == "" {
+		return false, errors.New("message identity index requires a thread identity")
+	}
+	if _, guarded := ctx.Value(readyReadKey{}).(readyReadScope); !guarded {
+		ctx = c.ReadyReadContext()(ctx)
+	}
+	lock := c.queueUpdateLock(threadID)
+	if err := lock.LockContext(ctx); err != nil {
+		return false, err
+	}
+	defer lock.Unlock()
+	hint, complete, err := c.discoverSendHistory(ctx, threadID, "", "", sendDiscoveryKey{identities: true}, false, true)
+	if err != nil {
+		return false, err
+	}
+	c.connectionMu.Lock()
+	ready := c.ready == hint.source.generation && !c.closed && !c.observerFrozen
+	c.connectionMu.Unlock()
+	if !ready {
+		return false, &TransportError{Err: errConnectionChanged}
+	}
+	c.saveSendDiscovery(threadID, hint)
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	return complete, nil
+}
+
 // FindMessageIdentityResumable has FindMessageIdentity's read-only semantics,
 // with a disposable per-thread index shared by all client-ID lookups. It requires
 // a locally accessible persisted rollout. Each call validates the source and
@@ -105,7 +139,7 @@ func (c *Client) FindMessageIdentityResumable(ctx context.Context, threadID, cli
 		return MessageIdentity{}, false, err
 	}
 	defer lock.Unlock()
-	hint, err := c.discoverSendHistory(ctx, threadID, "", "", sendDiscoveryKey{identities: true}, false)
+	hint, _, err := c.discoverSendHistory(ctx, threadID, "", "", sendDiscoveryKey{identities: true}, false, false)
 	if err != nil {
 		return MessageIdentity{}, false, err
 	}

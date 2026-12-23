@@ -179,7 +179,7 @@ func (c *Client) sendAttemptedWithOptionsResumable(
 	if err != nil || found {
 		return found, err
 	}
-	hint, err := c.discoverSendHistory(ctx, threadID, text, clientID, key, indexAbsence)
+	hint, _, err := c.discoverSendHistory(ctx, threadID, text, clientID, key, indexAbsence, false)
 	if err != nil {
 		return false, err
 	}
@@ -212,7 +212,10 @@ func (c *Client) sendAttemptedWithOptionsResumable(
 
 // Both receipt discovery and read-only identity indexing use the same validated
 // native pages, append catch-up and disposable cancellation checkpoints.
-func (c *Client) discoverSendHistory(ctx context.Context, threadID, text, clientID string, key sendDiscoveryKey, indexAbsence bool) (_ *sendDiscovery, err error) {
+// onePage limits an index warmup to one validated page per call.
+func (c *Client) discoverSendHistory(
+	ctx context.Context, threadID, text, clientID string, key sendDiscoveryKey, indexAbsence, onePage bool,
+) (_ *sendDiscovery, complete bool, err error) {
 	hint := c.takeSendDiscovery(threadID, key, false)
 	if hint == nil && indexAbsence {
 		hint = c.takeIndexedAbsence(threadID, key)
@@ -222,10 +225,16 @@ func (c *Client) discoverSendHistory(ctx context.Context, threadID, text, client
 		if hint != nil {
 			c.saveSendDiscovery(threadID, hint)
 		}
-		return nil, err
+		return nil, false, err
 	}
 	borrowed := false
-	if hint == nil || !hint.source.valid(source) {
+	if hint != nil && !hint.source.valid(source) {
+		if onePage {
+			return nil, false, errors.New("send discovery rollout changed before index continuation")
+		}
+		hint = nil
+	}
+	if hint == nil {
 		hint = &sendDiscovery{key: key, source: source, walk: newThreadItemWalk()}
 		if key.identities || indexAbsence {
 			hint.identities = make(map[string]messageIdentityRecord)
@@ -251,78 +260,86 @@ func (c *Client) discoverSendHistory(ctx context.Context, threadID, text, client
 			c.saveSendDiscovery(threadID, hint)
 		}
 	}()
+	// Warming an unchanged complete index needs no item page. Actual
+	// discovery always takes the fresh head path below.
+	if onePage && hint.negativeProven && hint.catchup == nil && hint.negativeSize == source.file.Size() {
+		return hint, true, nil
+	}
 	for {
-		if err = c.continueSendDiscovery(ctx, threadID, text, clientID, hint); err != nil {
-			return nil, err
+		if err := ctx.Err(); err != nil {
+			return nil, false, err
 		}
-		current, sourceErr := c.sendDiscoverySource(ctx, threadID)
-		if sourceErr != nil {
-			return nil, sourceErr
+		stable := hint.match.done
+		if !stable {
+			stable, err = c.advanceSendDiscoveryPage(ctx, threadID, text, clientID, hint)
+			if err != nil {
+				return nil, false, err
+			}
 		}
-		if !hint.source.valid(current) {
-			return nil, errors.New("send discovery rollout changed during proof")
+		if stable {
+			current, err := c.sendDiscoverySource(ctx, threadID)
+			if err != nil {
+				return nil, false, err
+			}
+			if !hint.source.valid(current) {
+				return nil, false, errors.New("send discovery rollout changed during proof")
+			}
+			appended := current.file.Size() > hint.negativeSize
+			hint.source = current
+			if hint.match.found || !appended {
+				if err := ctx.Err(); err != nil {
+					return nil, false, err
+				}
+				hint.negativeProven = !hint.match.found
+				return hint, true, nil
+			}
+			// Growth during proof needs another native head refresh. File size
+			// alone cannot establish that an appended exact input is absent.
 		}
-		appended := current.file.Size() > hint.negativeSize
-		hint.source = current
-		if hint.match.found || !appended {
-			break
+		if onePage {
+			return hint, false, nil
 		}
-		// Growth during proof needs another native head refresh. File size
-		// alone cannot establish that an appended exact input is absent.
 	}
-
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	hint.negativeProven = !hint.match.found
-	return hint, nil
 }
 
-func (c *Client) continueSendDiscovery(ctx context.Context, threadID, text, clientID string, hint *sendDiscovery) error {
-	for !hint.match.done {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if hint.complete {
-			stable, err := c.catchupSendDiscovery(ctx, threadID, text, clientID, hint)
-			if err != nil || stable {
-				return err
-			}
-			continue
-		}
-		entries, next, err := c.nextThreadItems(ctx, threadID, &hint.walk)
+// A true result means the caller can check the final source. A false result
+// means a page was committed but the backfill or head refresh still needs work.
+func (c *Client) advanceSendDiscoveryPage(ctx context.Context, threadID, text, clientID string, hint *sendDiscovery) (bool, error) {
+	if hint.complete {
+		return c.catchupSendDiscovery(ctx, threadID, text, clientID, hint)
+	}
+	entries, next, err := c.nextThreadItems(ctx, threadID, &hint.walk)
+	if err != nil {
+		return false, err
+	}
+	if c.pageGeneration() != hint.source.generation {
+		return false, errors.New("send discovery connection changed during proof")
+	}
+	match := hint.match
+	for _, entry := range entries {
+		stop, err := hint.visit(&match, entry, clientID, text)
 		if err != nil {
-			return err
+			return false, err
 		}
-		if c.pageGeneration() != hint.source.generation {
-			return errors.New("send discovery connection changed during proof")
-		}
-		match := hint.match
-		for _, entry := range entries {
-			stop, err := hint.visit(&match, entry, clientID, text)
-			if err != nil {
-				return err
-			}
-			if stop {
-				break
-			}
-		}
-		if hint.head.itemID == "" && len(entries) > 0 {
-			hint.head = discoveryAnchor(entries[0])
-		}
-		source, err := c.checkpointSendDiscoverySource(hint.source)
-		if err != nil {
-			return err
-		}
-		hint.source = source
-		hint.walk.commit(entries, next)
-		hint.match = match
-		if next == nil {
-			hint.complete = true
-			hint.match.done = hint.match.found
+		if stop {
+			break
 		}
 	}
-	return nil
+	if hint.head.itemID == "" && len(entries) > 0 {
+		hint.head = discoveryAnchor(entries[0])
+	}
+	source, err := c.checkpointSendDiscoverySource(hint.source)
+	if err != nil {
+		return false, err
+	}
+	hint.source = source
+	hint.walk.commit(entries, next)
+	hint.match = match
+	if next == nil {
+		hint.complete = true
+		hint.match.done = hint.match.found
+	}
+	return hint.match.done, nil
 }
 
 // Refresh the head through the prior anchor. A canceled refresh retains its own
