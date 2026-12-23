@@ -76,6 +76,18 @@ replacement, truncation or changed lineage invalidates the index. No options or
 receipts are imported, and duplicate identities or changed text remain errors.
 This avoids rescanning an entire provider lineage for every new message.
 
+`AdvanceMessageIdentityIndex` warms that same in-memory index on an already
+ready client with a local persisted rollout. Each call uses the caller's
+context and commits at most one validated native item page under the thread's
+queue lock. A successful incomplete call has made progress. A successful
+complete call means the hint is warm. After the same client reconnects, a
+call under the current ready connection starts at the first page if the
+rollout identity and saved prefix still validate. A changed rollout, a stale
+read scope or cancellation returns an error. The caller supplies only the
+trusted thread identity. Completion leaves absence, receipts and send
+admission to the usual exact lookup and send checks, including a fresh
+native head.
+
 `SendAttemptedWithOptionsResumable` is an opt-in alternative to
 `SendAttemptedWithOptions` for callers whose context cannot cover a mature
 thread's full history. An incomplete call returns an error, including the
