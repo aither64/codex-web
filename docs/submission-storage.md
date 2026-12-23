@@ -80,10 +80,13 @@ This avoids rescanning an entire provider lineage for every new message.
 ready client with a local persisted rollout. Each call uses the caller's
 context and commits at most one validated native item page under the thread's
 queue lock. A successful incomplete call has made progress. A successful
-complete call means the hint is warm. A canceled or discontinuous read returns
-an error. The caller supplies only the trusted thread identity. Completion
-leaves absence, receipts and send admission to the usual exact lookup and
-send checks, including a fresh native head.
+complete call means the hint is warm. After the same client reconnects, a
+call under the current ready connection starts at the first page if the
+rollout identity and saved prefix still validate. A changed rollout, a stale
+read scope or cancellation returns an error. The caller supplies only the
+trusted thread identity. Completion leaves absence, receipts and send
+admission to the usual exact lookup and send checks, including a fresh
+native head.
 
 `SendAttemptedWithOptionsResumable` is an opt-in alternative to
 `SendAttemptedWithOptions` for callers whose context cannot cover a mature

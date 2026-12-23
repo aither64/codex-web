@@ -131,8 +131,12 @@ func (c *Client) sendDiscoverySource(ctx context.Context, threadID string) (send
 }
 
 func (source sendDiscoverySource) valid(current sendDiscoverySource) bool {
+	return source.generation == current.generation && source.sameRollout(current)
+}
+
+func (source sendDiscoverySource) sameRollout(current sendDiscoverySource) bool {
 	return source.cwd == current.cwd && source.path == current.path && source.identity == current.identity &&
-		source.generation == current.generation && os.SameFile(source.file, current.file) && current.file.Size() >= source.file.Size() &&
+		os.SameFile(source.file, current.file) && current.file.Size() >= source.file.Size() &&
 		(current.file.Size() != source.file.Size() || current.file.ModTime().Equal(source.file.ModTime())) &&
 		pageMetadataTailMatches(source.path, source.file, source.file.Size(), source.tail)
 }
@@ -229,9 +233,11 @@ func (c *Client) discoverSendHistory(
 	}
 	borrowed := false
 	if hint != nil && !hint.source.valid(source) {
-		if onePage {
+		if onePage && (hint.source.generation == source.generation || !hint.source.sameRollout(source)) {
 			return nil, false, errors.New("send discovery rollout changed before index continuation")
 		}
+		// A new ready generation with the same validated rollout starts
+		// from the first page, with no old cursor or identity records.
 		hint = nil
 	}
 	if hint == nil {

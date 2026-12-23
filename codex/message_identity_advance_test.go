@@ -114,37 +114,119 @@ func TestAdvanceMessageIdentityIndexSharesValidatedPages(t *testing.T) {
 	}
 }
 
+func reconnectIdentityClient(t *testing.T, c *Client) {
+	t.Helper()
+	c.connectionMu.Lock()
+	conn, generation := c.connection, c.generation
+	c.connectionMu.Unlock()
+	c.markDisconnected(conn, generation, errors.New("fixture reconnect"))
+	if err := c.Ensure(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if current := c.pageGeneration(); current == generation {
+		t.Fatal("fixture did not establish a new generation")
+	}
+}
+
+func TestAdvanceMessageIdentityIndexRestartsAfterReconnect(t *testing.T) {
+	for _, warm := range []bool{false, true} {
+		name := "partial"
+		if warm {
+			name = "complete"
+		}
+		t.Run(name, func(t *testing.T) {
+			p, socket := newSendDiscoveryPeer(t, 6)
+			c := readyIdentityClient(t, socket)
+			if warm {
+				ctx, cancel := p.pass(-1)
+				_, found, err := c.FindMessageIdentityResumable(ctx, "thread", "absent", "")
+				cancel()
+				if err != nil || found {
+					t.Fatalf("seed warm index found=%t err=%v", found, err)
+				}
+			} else if complete, err := advanceIdentityPass(p, c, 1); complete || err != nil {
+				t.Fatalf("seed partial index complete=%t err=%v", complete, err)
+			}
+			oldScope := c.ReadyReadContext()
+			reconnectIdentityClient(t, c)
+			ctx, cancel := p.pass(1)
+			complete, err := c.AdvanceMessageIdentityIndex(oldScope(ctx), "thread")
+			cancel()
+			var transport *TransportError
+			if complete || !errors.As(err, &transport) {
+				t.Fatalf("stale caller scope complete=%t err=%v", complete, err)
+			}
+			checkIdentityPass(t, p)
+
+			scope := c.ReadyReadContext()
+			for _, step := range []struct {
+				cursor   string
+				complete bool
+			}{{"", false}, {"item-1", false}, {"item-3", false}, {"", true}} {
+				ctx, cancel := p.pass(1)
+				complete, err := c.AdvanceMessageIdentityIndex(scope(ctx), "thread")
+				cancel()
+				if complete != step.complete || err != nil {
+					t.Fatalf("cursor=%q complete=%t want=%t err=%v", step.cursor, complete, step.complete, err)
+				}
+				checkIdentityPass(t, p, step.cursor)
+				if step.cursor == "" && !step.complete {
+					ctx, cancel := p.pass(0)
+					complete, err := c.AdvanceMessageIdentityIndex(scope(ctx), "thread")
+					cancel()
+					if complete || !errors.Is(err, context.Canceled) {
+						t.Fatalf("canceled cold continuation complete=%t err=%v", complete, err)
+					}
+					checkIdentityPass(t, p)
+				}
+			}
+		})
+	}
+}
+
 func TestAdvanceMessageIdentityIndexRejectsStaleProgress(t *testing.T) {
-	for _, change := range []string{"replacement", "lineage", "generation"} {
-		t.Run(change, func(t *testing.T) {
+	for _, test := range []struct {
+		name, change string
+		reconnect    bool
+	}{
+		{name: "replacement", change: "replacement"},
+		{name: "lineage", change: "lineage"},
+		{name: "reconnect-with-replacement", change: "replacement", reconnect: true},
+		{name: "reconnect-with-lineage-drift", change: "lineage", reconnect: true},
+		{name: "reconnect-with-prefix-drift", change: "prefix", reconnect: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
 			p, socket := newSendDiscoveryPeer(t, 6)
 			c := readyIdentityClient(t, socket)
 			if complete, err := advanceIdentityPass(p, c, 1); complete || err != nil {
 				t.Fatalf("first page complete=%t err=%v", complete, err)
 			}
 			checkIdentityPass(t, p, "")
-			switch change {
+			switch test.change {
 			case "replacement":
+				prefix, err := os.ReadFile(p.path)
+				if err != nil {
+					t.Fatal(err)
+				}
 				if err := os.Rename(p.path, p.path+".old"); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.WriteFile(p.path, []byte("new source\n"), 0600); err != nil {
+				if err := os.WriteFile(p.path, prefix, 0600); err != nil {
 					t.Fatal(err)
 				}
 			case "lineage":
 				p.mu.Lock()
 				p.created++
 				p.mu.Unlock()
-			case "generation":
-				c.connectionMu.Lock()
-				conn, generation := c.connection, c.generation
-				c.connectionMu.Unlock()
-				c.markDisconnected(conn, generation, errors.New("fixture reconnect"))
-				if err := c.Ensure(context.Background()); err != nil {
+			case "prefix":
+				if err := os.WriteFile(p.path, []byte("modified-prefix-with-growth\n"), 0600); err != nil {
 					t.Fatal(err)
 				}
 			}
-			if complete, err := advanceIdentityPass(p, c, 0); complete || err == nil || !strings.Contains(err.Error(), "changed before index continuation") {
+			if test.reconnect {
+				reconnectIdentityClient(t, c)
+			}
+			if complete, err := advanceIdentityPass(p, c, 1); complete || err == nil || !strings.Contains(err.Error(), "changed before index continuation") {
 				t.Fatalf("stale index complete=%t err=%v", complete, err)
 			}
 			checkIdentityPass(t, p)
