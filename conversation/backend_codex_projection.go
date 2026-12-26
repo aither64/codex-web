@@ -291,6 +291,7 @@ func projectActivitySnapshot(value codex.ActivitySnapshot) backend.ActivitySnaps
 		WaitReason:        value.WaitReason,
 		WaitUntilMS:       value.WaitUntilMS,
 		LatestTurnStatus:  value.LatestTurnStatus,
+		TurnPhase:         value.TurnPhase,
 		StartedAtMS:       value.StartedAtMS,
 		CompletedAtMS:     value.CompletedAtMS,
 		WorkingMS:         value.WorkingMS,

@@ -334,6 +334,7 @@ type ActivitySnapshot struct {
 	BlockingRequests  []ActivityBlockingRequest `json:"blockingRequests,omitempty"`
 	WaitReason        string                    `json:"waitReason,omitempty"`
 	WaitUntilMS       int64                     `json:"waitUntilMs,omitempty"`
+	TurnPhase         string                    `json:"turnPhase,omitempty"`
 	LatestTurnStatus  string                    `json:"latestTurnStatus,omitempty"`
 	StartedAtMS       int64                     `json:"startedAtMs,omitempty"`
 	CompletedAtMS     int64                     `json:"completedAtMs,omitempty"`

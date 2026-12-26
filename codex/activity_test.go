@@ -670,3 +670,25 @@ func TestObserverActivityBlockingRequestWithoutResponseAuthority(t *testing.T) {
 		t.Fatal("passive observer acquired interactive prompts")
 	}
 }
+
+func TestActivityCompactionIsTurnScopedWork(t *testing.T) {
+	r := startActivity(t, filepath.Join(t.TempDir(), "activity.json"))
+	turns := activityTurn("inProgress", 0)
+	item := func(method, id, turn, want string, at int64) {
+		t.Helper()
+		activityEvent(r, "connection:1", method, nil, map[string]any{"threadId": "thread", "turnId": turn, "item": map[string]any{"type": "contextCompaction", "id": id}}, at)
+		r.reconcile("thread", "connection:1", turns, map[string]any{"type": "active"}, at+1, r.revision("thread"))
+		got := r.snapshot("thread", turns, "thread", at+1)
+		if got.TurnPhase != want || got.CurrentState != "working" || got.WaitReason != "" {
+			t.Fatalf("%s %s: %#v", method, id, got)
+		}
+	}
+	item("item/started", "compact", "other", "", 2000)
+	item("item/started", "compact", "turn", "compacting", 3000)
+	item("item/completed", "other", "turn", "compacting", 4000)
+	item("item/completed", "compact", "turn", "", 5000)
+	item("item/started", "next", "turn", "compacting", 6000)
+	if got := r.snapshot("thread", activityTurn("failed", 7000), "thread", 7000); got.TurnPhase != "" {
+		t.Fatal("terminal turn retained compaction")
+	}
+}

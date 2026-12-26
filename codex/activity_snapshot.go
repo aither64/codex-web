@@ -150,6 +150,9 @@ func (r *ActivityRecorder) snapshotContextCached(ctx context.Context, threadID s
 	}
 	if live != nil {
 		result.CurrentState, result.StateSinceMS, result.ObservedAtMS = live.State, live.SinceMS, live.ThroughMS
+		if live.Active && live.CompactionID != "" && live.TurnID == result.CurrentTurnID && result.LatestTurnStatus == "inProgress" {
+			result.TurnPhase = "compacting"
+		}
 		if live.State == "waiting" {
 			for _, wait := range live.ToolWaits {
 				if result.WaitReason == "" || wait.Reason == "subagents" {

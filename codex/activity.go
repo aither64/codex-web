@@ -29,6 +29,7 @@ type ActivitySnapshot struct {
 	BlockingRequests  []ActivityBlockingRequest `json:"blockingRequests,omitempty"`
 	WaitReason        string                    `json:"waitReason,omitempty"`
 	WaitUntilMS       int64                     `json:"waitUntilMs,omitempty"`
+	TurnPhase         string                    `json:"turnPhase,omitempty"`
 	LatestTurnStatus  string                    `json:"latestTurnStatus,omitempty"`
 	StartedAtMS       int64                     `json:"startedAtMs,omitempty"`
 	CompletedAtMS     int64                     `json:"completedAtMs,omitempty"`
@@ -92,6 +93,7 @@ type activityToolWait struct {
 }
 
 type activityObservation struct {
+	CompactionID      string                      `json:"-"`
 	Connection        string                      `json:"connection"`
 	Connected         bool                        `json:"-"`
 	Ready             bool                        `json:"-"`

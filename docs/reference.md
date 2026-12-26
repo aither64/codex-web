@@ -914,6 +914,11 @@ Observer clients never answer requests, reject unsupported requests, apply
 developer instructions or change thread settings. The ordinary interactive
 client retains its response policy.
 
+During an observed context compaction, the activity snapshot includes
+`turnPhase` with the value `compacting`. This is still working time.
+The hint applies only to the current turn on a connected observer. A client
+that missed the start event leaves it unset.
+
 Observer clients admit at most four connected RPCs at a time. Reads,
 subscriptions, reconnect restoration and unsubscribe requests share that
 limit. Reconnect uses four workers and replaces pending work when the

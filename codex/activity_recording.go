@@ -195,7 +195,7 @@ func (r *ActivityRecorder) observe(connection string, message rpcMessage, now in
 		if params.TurnID != live.TurnID || !live.Active || stringValue(params.Item["id"]) == "" {
 			return
 		}
-		if params.Item["type"] != "sleep" && !(params.Item["type"] == "collabAgentToolCall" && params.Item["tool"] == "wait" && params.Item["senderThreadId"] == params.ThreadID) {
+		if params.Item["type"] != "contextCompaction" && params.Item["type"] != "sleep" && !(params.Item["type"] == "collabAgentToolCall" && params.Item["tool"] == "wait" && params.Item["senderThreadId"] == params.ThreadID) {
 			return
 		}
 	}
@@ -215,6 +215,12 @@ func (r *ActivityRecorder) observe(connection string, message rpcMessage, now in
 	switch message.Method {
 	case "item/started":
 		id := stringValue(params.Item["id"])
+		if params.Item["type"] == "contextCompaction" {
+			if len(id) <= 256 {
+				live.CompactionID = id
+			}
+			break
+		}
 		if live.ToolWaits == nil {
 			live.ToolWaits = map[string]activityToolWait{}
 		}
@@ -236,6 +242,12 @@ func (r *ActivityRecorder) observe(connection string, message rpcMessage, now in
 		}
 		live.ToolWaits[id] = wait
 	case "item/completed":
+		if params.Item["type"] == "contextCompaction" {
+			if live.CompactionID == stringValue(params.Item["id"]) {
+				live.CompactionID = ""
+			}
+			break
+		}
 		delete(live.ToolWaits, stringValue(params.Item["id"]))
 	case "serverRequest/resolved":
 		resolved := live.Requests[string(params.RequestID)]
@@ -256,6 +268,7 @@ func (r *ActivityRecorder) observe(connection string, message rpcMessage, now in
 	case "turn/started":
 		live.TurnStartObserved = true
 		live.WorkObserved = false
+		live.CompactionID = ""
 		live.ToolWaits = map[string]activityToolWait{}
 		live.TurnID = stringValue(params.Turn["id"])
 		live.OpenWaitingMS = 0
@@ -269,6 +282,7 @@ func (r *ActivityRecorder) observe(connection string, message rpcMessage, now in
 		if live.TurnID == turnID {
 			live.Active = false
 			live.OpenWaitingMS = 0
+			live.CompactionID = ""
 			live.ToolWaits = map[string]activityToolWait{}
 		}
 		for key, request := range live.Requests {
@@ -373,9 +387,11 @@ func (r *ActivityRecorder) reconcile(threadID, connection string, turns []TurnMe
 			live.TurnStartObserved = false
 			live.WorkObserved = false
 			live.OpenWaitingMS = 0
+			live.CompactionID = ""
 			live.ToolWaits = map[string]activityToolWait{}
 		}
 		if !live.Active {
+			live.CompactionID = ""
 			live.ToolWaits = map[string]activityToolWait{}
 		}
 		if live.Active {
