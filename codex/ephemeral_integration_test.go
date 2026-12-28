@@ -562,6 +562,11 @@ func TestPromptedEphemeral0177ProtocolIntegration(t *testing.T) {
 	runEphemeralProtocolIntegration(t, "0.177.3")
 }
 
+func TestPromptedEphemeral0180ProtocolIntegration(t *testing.T) {
+	runEphemeralProtocolIntegration(t, "0.180.0")
+}
+
+const integrationPrompted0180NativeHash = "6c6ce675ad79835782c8fc18ec73e381977859a5ecc02b3d15b8d5fe1212e813"
 const integrationPrompted0177NativeHash = "a7a026cc54e2270db709f2e2f4420eb62c3e2fc3000c077b3044127e49abcfd8"
 const integrationPrompted0175NativeHash = "27c5550bc39d2f4a424cc5ab9220392c2e54bca4f0ebe56dc06b9fe802e87b59"
 const integrationPrompted0172NativeHash = "f73aeb0f2b64a1b8ad9b45705722ad9fd34fc1a59ea3ed08460a010766fc7dcd"
@@ -596,6 +601,9 @@ func runEphemeralProtocolIntegration(t *testing.T, nativeVersion string) {
 	if nativeVersion == "0.177.3" && expected != integrationPrompted0177NativeHash {
 		t.Fatal("0.177.3 candidate differs from the reviewed selected package")
 	}
+	if nativeVersion == "0.180.0" && expected != integrationPrompted0180NativeHash {
+		t.Fatal("0.180.0 candidate differs from the reviewed selected package")
+	}
 	version := "codex-cli 0.163.0"
 	selector := "TestEphemeralProtocolIntegration"
 	if prompted {
@@ -614,6 +622,9 @@ func runEphemeralProtocolIntegration(t *testing.T, nativeVersion string) {
 		}
 		if nativeVersion == "0.177.3" {
 			selector = "TestPromptedEphemeral0177ProtocolIntegration"
+		}
+		if nativeVersion == "0.180.0" {
+			selector = "TestPromptedEphemeral0180ProtocolIntegration"
 		}
 		if integrationUtilityModel() != "gpt-6-luna" {
 			t.Fatal("prompted native naming requires CODEX_EPHEMERAL_TEST_MODEL=gpt-6-luna")
@@ -670,7 +681,7 @@ func runEphemeralProtocolIntegration(t *testing.T, nativeVersion string) {
 	if nativeVersion == "0.172.0" || nativeVersion == "0.174.0" || nativeVersion == "0.175.0" {
 		expectedSourceHash = "d50b6749506d97e5f334dbabcb666eb1689f423cf3e88cfabdcf3c536b873068"
 	}
-	if nativeVersion == "0.177.3" {
+	if nativeVersion == "0.177.3" || nativeVersion == "0.180.0" {
 		expectedSourceHash = "46a084eb29fd60c0c70794695f30cf0a427f02622e5c5888001bd010de64d8cb"
 	}
 	if !unchanged || sourceHash != expectedSourceHash {
@@ -1953,7 +1964,7 @@ func newEphemeralIntegrationHarness(t *testing.T, binary, nft string, owner ephe
 	validCatalog := validEphemeralCatalog(h.catalog, integrationUtilityModel())
 	if nativeVersion == "0.172.0" || nativeVersion == "0.174.0" || nativeVersion == "0.175.0" {
 		validCatalog = integrationValidPromptedCatalog(h.catalog, integrationUtilityModel(), ephemeralLuna0172CatalogHash)
-	} else if nativeVersion == "0.177.3" {
+	} else if nativeVersion == "0.177.3" || nativeVersion == "0.180.0" {
 		validCatalog = integrationValidPromptedCatalog(h.catalog, integrationUtilityModel(), ephemeralLuna0177CatalogHash)
 	}
 	if err != nil || !validCatalog {
@@ -2857,7 +2868,7 @@ func (h *ephemeralIntegrationHarness) control(t *testing.T, nativeVersion string
 	defer cancel()
 	cwd := filepath.Join(h.project, "work/session")
 	config := map[string]any{"shell_environment_policy": map[string]any{"set": map[string]string{}}}
-	if nativeVersion == "0.177.3" {
+	if nativeVersion == "0.177.3" || nativeVersion == "0.180.0" {
 		// Make the synthetic descriptions and async question eligible in the
 		// positive control. The naming requests use the native defaults.
 		config["features"] = map[string]any{"omit_skill_descriptions": false, "defer_async_user_messaging": false}

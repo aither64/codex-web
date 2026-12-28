@@ -152,7 +152,10 @@ func TestReadExactTurnContextNative174DefaultModeOmission(t *testing.T) {
 		{"176 omitted", "0.176.0", nil, false, ""},
 		{"177.3 omitted", "0.177.3", nil, false, "default"},
 		{"177.3 null", "0.177.3", nil, true, ""},
-		{"future omitted", "0.177.4", nil, false, ""},
+		{"177.4 omitted", "0.177.4", nil, false, ""},
+		{"180 omitted", "0.180.0", nil, false, "default"},
+		{"180 null", "0.180.0", nil, true, ""},
+		{"future omitted", "0.180.1", nil, false, ""},
 		{"174 null", "0.174.0", nil, true, ""},
 		{"174 empty", "0.174.0", map[string]any{}, true, ""},
 		{"174 unknown", "0.174.0", map[string]any{"mode": "unknown"}, true, ""},
@@ -185,5 +188,19 @@ func TestReadExactTurnContextNative174DefaultModeOmission(t *testing.T) {
 				t.Fatalf("mode=%q error=%v", got.CollaborationMode, err)
 			}
 		})
+	}
+}
+
+// Codex 0.180.0 history/src/rollout_payload.rs serializes sandbox_policy
+// alongside the permission profile. Only the directory and IDs are replaced.
+func TestNative180RolloutPolicy(t *testing.T) {
+	const payload = `{"turn_id":"test","cwd":"/workspace","disabled_plugin_ids":[],"approval_policy":"on-request","approvals_reviewer":"user","permission_profile":{"type":"disabled"},"model":"gpt-6-luna","multi_agent_version":"v2","realtime_active":false,"effort":"high","summary":"none","sandbox_policy":{"type":"danger-full-access"}}`
+	got, err := projectTurnContext(json.RawMessage(payload), "thread", "test", "/workspace", "0.180.0")
+	if err != nil || got.CollaborationMode != "default" || string(got.SandboxPolicy) != `{"type":"danger-full-access"}` || string(got.PermissionProfile) != `{"type":"disabled"}` {
+		t.Fatalf("context=%+v err=%v", got, err)
+	}
+	missing := strings.Replace(payload, `,"sandbox_policy":{"type":"danger-full-access"}`, "", 1)
+	if _, err := projectTurnContext(json.RawMessage(missing), "thread", "test", "/workspace", "0.180.0"); err == nil {
+		t.Fatal("accepted permission profile without a sandbox policy")
 	}
 }

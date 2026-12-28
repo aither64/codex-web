@@ -564,8 +564,12 @@ including `danger-full-access`, and is validated against supported pinned shapes
 This projection excludes prompts, developer instructions, provider and MCP data;
 it is not an HTTP endpoint or a complete source of authorization.
 
-Codex 0.174.0, 0.175.0 and 0.177.3 omit the collaboration mode for ordinary
-default-mode turns.
+Codex 0.180.0 still writes both the permission profile and the sandbox
+policy to the rollout. Its history serializer adds the sandbox policy for
+compatibility with earlier readers. A missing sandbox policy fails validation.
+
+Codex 0.174.0, 0.175.0, 0.177.3 and 0.180.0 omit the collaboration mode
+for ordinary default-mode turns.
 The reader recognizes that omission only when the matching session metadata
 identifies one of these versions. Explicit default and plan modes remain supported;
 missing modes from older or unknown versions and malformed explicit modes refuse.
@@ -1959,6 +1963,8 @@ The same three transformations produce `codex/ephemeral_luna_models_0177.json`,
 62,432 bytes, SHA-256
 `6ee3502083c2d11d597e370823db0ea850a77c56b621d9ea07fff7e87214814a`.
 Only the prompted helper accepts this additional catalog.
+Codex 0.180.0 (commit `cc8ab2ea5654c15673ca3095fee461c88429a0c3`)
+has the same full catalog and uses the same derived Luna file.
 
 Hash validation proves catalog content, not the native release, tool behavior or
 model availability. The consuming runtime must select and verify its exact
@@ -2258,6 +2264,12 @@ For Codex 0.177.3, select `TestPromptedEphemeral0177ProtocolIntegration` with
 the 0.177.3 source, experimental schemas and `ephemeral_luna_models_0177.json`.
 It requires `codex-cli 0.177.3` and executable SHA-256
 `a7a026cc54e2270db709f2e2f4420eb62c3e2fc3000c077b3044127e49abcfd8`.
+
+For Codex 0.180.0, use `TestPromptedEphemeral0180ProtocolIntegration`
+with the 0.180.0 source and experimental schemas. Use the same
+`ephemeral_luna_models_0177.json` catalog. The executable must report
+`codex-cli 0.180.0` and have SHA-256
+`6c6ce675ad79835782c8fc18ec73e381977859a5ecc02b3d15b8d5fe1212e813`.
 
 This fixture checks fixed-request defenses, actual tool-schema observation,
 owned final output, native retry progress, terminal retry proof, question

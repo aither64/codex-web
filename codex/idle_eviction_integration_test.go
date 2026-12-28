@@ -28,6 +28,10 @@ func TestNativeQueuedAssignmentIdleEviction0177(t *testing.T) {
 	runNativeFirstAssignmentIdleEviction(t, "0.177.3", true)
 }
 
+func TestNativeQueuedAssignmentIdleEviction0180(t *testing.T) {
+	runNativeFirstAssignmentIdleEviction(t, "0.180.0", true)
+}
+
 func runNativeFirstAssignmentIdleEviction(t *testing.T, version string, queued bool) {
 	for _, resumeFirst := range []bool{false, true} {
 		t.Run(fmt.Sprintf("resume-first=%t", resumeFirst), func(t *testing.T) {

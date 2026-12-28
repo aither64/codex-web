@@ -799,15 +799,20 @@ for name, fields in {
 }.items():
     for field in fields:
         require_root_property("v2/" + name, field, "paged transcript protocol")
-# 0.177.3 flattens Turn into a list entry with optional metadata.
+# Check the definitions referenced by the page, including the 0.180 list types.
 turn_list = json.loads((SCHEMA_DIR / "v2/ThreadTurnsListResponse.json").read_text())
 turn_ref = turn_list["properties"]["data"]["items"]["$ref"]
-if turn_ref not in ("#/definitions/Turn", "#/definitions/ThreadTurnsListTurn"):
+if turn_ref not in ("#/definitions/Turn", "#/definitions/ThreadTurnsListTurn", "#/definitions/ThreadListTurn"):
     raise SystemExit(f"unexpected thread/turns/list entry: {turn_ref}")
 turn_definition = turn_ref.rsplit("/", 1)[1]
+item_list = json.loads((SCHEMA_DIR / "v2/ThreadItemsListResponse.json").read_text())
+item_ref = item_list["properties"]["data"]["items"]["$ref"]
+if item_ref not in ("#/definitions/ThreadItemEntry", "#/definitions/ThreadListEntry"):
+    raise SystemExit(f"unexpected thread/items/list entry: {item_ref}")
+item_definition = item_ref.rsplit("/", 1)[1]
 for name, definition, fields in (
     ("ThreadTurnsListResponse.json", turn_definition, ["id", "status", "error", "startedAt", "completedAt"]),
-    ("ThreadItemsListResponse.json", "ThreadItemEntry", ["turnId", "item"]),
+    ("ThreadItemsListResponse.json", item_definition, ["turnId", "item"]),
 ):
     for field in fields:
         require_declared_property("v2/" + name, definition, field, "paged transcript response")
