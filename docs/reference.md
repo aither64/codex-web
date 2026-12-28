@@ -1348,7 +1348,10 @@ JSON is an error. File writes retain their existing outcome and retry rules.
 An HTTP 423 from the collection GET keeps file status pending and retries the
 read on that backoff. Hosts should reserve that status for known contention on
 the current scope. It supplies no listing and leaves the selection intact.
-**Retry file status** retries a failed read. Hiding the document cancels only
+Brief network failures, timeouts, temporary 404s, rate limits and server
+errors retry silently. If a read still fails after 30 seconds in the visible
+composer, the error appears with **Retry file status**. Access errors
+(401 and 403) appear immediately. Hiding the document cancels only
 metadata reads and their retry timer; returning to a visible document or
 restoring the page starts a fresh read. Hosts with a tabbed composer can start
 with `metadataActive: false` and use `setMetadataActive(active)` to suspend and

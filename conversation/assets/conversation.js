@@ -1,7 +1,7 @@
-import {attachmentIDs, sameAttachments, mountUploads, renderAttachments} from "./uploads.js?v=8";
+import {attachmentIDs, sameAttachments, mountUploads, renderAttachments} from "./uploads.js?v=9";
 import {citationCopyText, createCitationMessage} from "./citations.js?v=1";
 export {citationCopyText, createCitationMessage} from "./citations.js?v=1";
-export {attachmentIDs, sameAttachments, mountUploads, renderAttachments, createUploadClient} from "./uploads.js?v=8";
+export {attachmentIDs, sameAttachments, mountUploads, renderAttachments, createUploadClient} from "./uploads.js?v=9";
 import {createConversationSync, renderConnectionStatus} from "./sync.js?v=4";
 export {createConversationSync, renderConnectionStatus, connectionMessage} from "./sync.js?v=4";
 import {refreshPolicy, createRefreshNotice} from "./refresh.js?v=1";

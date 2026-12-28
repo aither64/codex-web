@@ -1,3 +1,5 @@
+import {refreshPolicy} from "./refresh.js?v=1";
+
 // Prefer file items so a clipboard exposing both collections attaches each file once.
 export function clipboardFiles(data) {
   const items = Array.from(data?.items || []).filter(item => item.kind === "file")
@@ -82,7 +84,7 @@ export function createUploadClient(basePath, options = {}) {
   const request = async (suffix, init = {}) => {
     const read = !init.method || init.method === "GET";
     const deadline = read ? new AbortController() : null;
-    const timer = deadline ? setTimeout(() => deadline.abort(new Error("File status request timed out")), options.readDeadlineMs || 10_000) : null;
+    const timer = deadline ? setTimeout(() => deadline.abort(new DOMException("File status request timed out", "TimeoutError")), options.readDeadlineMs || 10_000) : null;
     const signals = [options.signal, init.signal, deadline?.signal].filter(Boolean);
     const signal = signals.length ? AbortSignal.any(signals) : undefined;
     try {
@@ -227,6 +229,7 @@ export function mountUploads(root, options) {
   let selectionError = "";
   let persistenceError = "";
   let draftRevision = 0, metadataRead = null, metadataRetry = null, metadataDelay = 2000;
+  let metadataFailedSince = null;
   let metadataPaused = Boolean(globalThis.document?.hidden), metadataFatal = false;
   let metadataActive = options.metadataActive !== false, metadataBusy = false, metadataError = "";
   const controllers = new Map();
@@ -502,12 +505,15 @@ export function mountUploads(root, options) {
     const aborted = new Promise((_, reject) => { rejectAbort = reject; });
     const onAbort = () => rejectAbort(signal.reason);
     signal.addEventListener("abort", onAbort, {once: true});
-    const deadline = setTimeout(() => cycle.controller.abort(new Error("File status request timed out")), options.readDeadlineMs || 10_000);
+    const deadline = setTimeout(() => cycle.controller.abort(new DOMException("File status request timed out", "TimeoutError")), options.readDeadlineMs || 10_000);
     cycle.promise = (async () => {
+      let reading = true;
       try {
         const snapshot = await Promise.race([Promise.resolve().then(() => client.list({signal})), aborted]);
+        reading = false;
         if (!current() || signal.aborted) return;
         if (!snapshot || !Array.isArray(snapshot.files) || !snapshot.limits ||
+            snapshot.files.some(file => !file || typeof file !== "object" || Array.isArray(file)) ||
             !["chunkBytes", "fileBytes", "promptBytes", "files"].every(field => Number.isSafeInteger(snapshot.limits[field]) && snapshot.limits[field] > 0)) {
           throw new Error("Invalid file status response");
         }
@@ -527,14 +533,20 @@ export function mountUploads(root, options) {
             }
           }
         }
-        save(); metadataBusy = false; metadataError = ""; metadataDelay = 2000; selectionError = "";
+        save(); metadataFailedSince = null; metadataBusy = false; metadataError = ""; metadataDelay = 2000; selectionError = "";
       } catch (error) {
         if (!current()) return;
-        // A locked collection has no file result to reconcile. Preserve the
-        // draft and retry this read through the normal metadata backoff.
-        metadataBusy = error.status === 423;
+        // A host can temporarily hide the collection with 404. Keep a
+        // returning tab quiet until a fresh read confirms a lasting failure.
+        const retry = !persistenceError && error.status !== 401 && error.status !== 403;
+        const transient = reading && retry && (error instanceof TypeError || error.name === "TimeoutError" ||
+          error.name === "AbortError" || [404, 408, 429].includes(error.status) || error.status >= 500);
+        if (transient) metadataFailedSince ??= Date.now();
+        else if (error.status !== 423) metadataFailedSince = null;
+        metadataBusy = error.status === 423 ||
+          transient && Date.now() - metadataFailedSince < refreshPolicy.warningMs;
         metadataError = metadataBusy ? "" : error.message;
-        if (!persistenceError && error.status !== 401 && error.status !== 403) {
+        if (retry) {
           metadataRetry = setTimeout(() => { metadataRetry = null; void refreshMetadata(); }, metadataDelay);
           metadataDelay = Math.min(30_000, metadataDelay * 2);
         }
@@ -546,6 +558,8 @@ export function mountUploads(root, options) {
     render(); return cycle.promise;
   };
   const cancelMetadata = () => {
+    if (metadataFailedSince !== null) metadataError = "";
+    metadataFailedSince = null;
     clearTimeout(metadataRetry); metadataRetry = null;
     const old = metadataRead; metadataRead = null; old?.controller.abort();
   };

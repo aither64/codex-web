@@ -738,6 +738,104 @@ test('automatic metadata backoff retries only reads and restores readiness', asy
   assert.deepEqual(composer.calls,{create:[],remove:[],append:[]});
 });
 
+test('tab return keeps short list failures quiet and retries only the read', async t => {
+  t.mock.timers.enable({apis:['Date','setTimeout']});
+  const file = {id, clientId:id, name:'draft.txt', size:1, state:'ready', creation:'created'};
+  const composer = await uploadComposer(t, {saved:[file], files:[file]});
+  let reads = 0;
+  const saved = composer.saved();
+  const returned = async () => {
+    composer.page.hidden = true;
+    composer.page.dispatchEvent(new Event('visibilitychange'));
+    t.mock.timers.tick(60_000);
+    composer.page.hidden = false;
+    composer.page.dispatchEvent(new Event('visibilitychange'));
+    await composer.refresh();
+  };
+  const quiet = () => {
+    assert.equal(composer.notice().hidden, true);
+    assert.equal(composer.retryStatus().hidden, true);
+    assert.equal(composer.toggle().attributes.get('aria-busy'), 'true');
+    assert.deepEqual(composer.ids(), [id]);
+    assert.deepEqual(composer.saved(), saved);
+  };
+  for (const error of [rejected(404, 'File is unavailable'), rejected(503, 'Unavailable'), new TypeError('Failed to fetch')]) {
+    const before = reads;
+    composer.client.list = async () => {
+      if (++reads === before + 1) throw error;
+      return {limits, files:[file]};
+    };
+    await returned();
+    quiet();
+    t.mock.timers.tick(2000);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(reads, before + 2);
+    assert.equal(composer.toggle().attributes.get('aria-busy'), 'false');
+    assert.equal(composer.notice().hidden, true);
+    assert.deepEqual(composer.ids(), [id]);
+  }
+  assert.deepEqual(composer.calls, {create:[], remove:[], append:[]});
+});
+
+test('persistent collection failure offers manual retry after visible backoff', async t => {
+  t.mock.timers.enable({apis:['Date','setTimeout']});
+  let reads = 0;
+  const composer = await uploadComposer(t, {client:{list:async () => {
+    reads++;
+    throw rejected(404, 'File is unavailable');
+  }}});
+  composer.setMetadataActive(false);
+  t.mock.timers.tick(60_000);
+  assert.equal(reads, 1);
+  composer.setMetadataActive(true);
+  await composer.refresh();
+  for (const delay of [4000, 8000, 16000, 30000]) {
+    assert.equal(composer.notice().hidden, true);
+    assert.equal(composer.retryStatus().hidden, true);
+    t.mock.timers.tick(delay);
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  assert.equal(reads, 6);
+  assert.equal(composer.notice().textContent, 'File is unavailable');
+  assert.equal(composer.retryStatus().hidden, false);
+  composer.client.list = async () => { reads++; return {limits,files:[]}; };
+  composer.retryStatus().dispatchEvent(new Event('click'));
+  await composer.refresh();
+  assert.equal(composer.ready(), true);
+  assert.equal(composer.notice().hidden, true);
+  assert.equal(composer.retryStatus().hidden, true);
+  t.mock.timers.tick(60_000);
+  assert.equal(reads, 7);
+  assert.deepEqual(composer.calls, {create:[], remove:[], append:[]});
+});
+
+test('a busy collection does not restart the warning interval', async t => {
+  t.mock.timers.enable({apis:['Date','setTimeout']});
+  let status = 404;
+  const composer = await uploadComposer(t, {client:{list:async () => {
+    throw rejected(status, 'File is unavailable');
+  }}});
+  status = 423;
+  for (const delay of [2000, 4000, 8000, 16000]) {
+    t.mock.timers.tick(delay);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(composer.notice().hidden, true);
+    assert.equal(composer.retryStatus().hidden, true);
+  }
+  status = 404;
+  t.mock.timers.tick(30_000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(composer.notice().hidden, false);
+  assert.equal(composer.retryStatus().hidden, false);
+});
+
+test('a malformed list is not treated as a network failure', async t => {
+  const composer = await uploadComposer(t, {client:{list:async () => ({limits, files:[null]})}});
+  assert.equal(composer.notice().textContent, 'Invalid file status response');
+  assert.equal(composer.retryStatus().hidden, false);
+  assert.equal(composer.ready(), false);
+});
+
 test('locked attachment status retries silently for empty and staged drafts', async t => {
   t.mock.timers.enable({apis:['setTimeout']});
   let reply, reads = 0;
@@ -767,7 +865,7 @@ test('locked attachment status retries silently for empty and staged drafts', as
   quiet(1);
   assert.deepEqual(composer.saved(), [listed]);
   // A genuine denial must still be visible and allow the same manual retry.
-  reply = {status:404, ok:false, json:async () => ({error:'File is unavailable'})};
+  reply = {status:403, ok:false, json:async () => ({error:'File is unavailable'})};
   t.mock.timers.tick(2000); await new Promise(resolve => setImmediate(resolve));
   assert.equal(composer.notice().textContent, 'File is unavailable');
   assert.equal(composer.retryStatus().hidden, false);
@@ -811,7 +909,8 @@ test('hung metadata reaches its deadline and releases the read for recovery', as
   composer.client.list=options=>new Promise(resolve=>{release=resolve;signal=options.signal;});
   const read=composer.refresh(); await new Promise(resolve=>setImmediate(resolve));
   t.mock.timers.tick(10_000); await read;
-  assert.equal(signal.aborted,true); assert.match(composer.notice().textContent,/File status request timed out/);
+  assert.equal(signal.aborted,true); assert.equal(composer.notice().hidden,true);
+  assert.equal(composer.retryStatus().hidden,true);
   composer.client.list=async()=>({limits,files:[]});
   await composer.refresh();
   release({limits:null,files:[]}); await new Promise(resolve=>setImmediate(resolve));
