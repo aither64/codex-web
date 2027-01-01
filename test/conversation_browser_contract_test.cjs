@@ -887,6 +887,14 @@ class MemoryStorage {
       control.value = value;
       control.listeners.get("change")();
     };
+    document.hidden = true;
+    document.dispatchEvent(new Event("visibilitychange"));
+    assert.equal(get("strip").hidden, false, "backgrounding preserves the Goals button");
+    get("strip").click();
+    assert(!get("dialog").open);
+    document.hidden = false;
+    document.dispatchEvent(new Event("visibilitychange"));
+    assert.equal(get("strip").hidden, false);
     assert.deepEqual(reads, []);
     get("strip").click();
     await tick();

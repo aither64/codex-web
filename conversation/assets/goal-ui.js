@@ -318,7 +318,9 @@ function mountGoalDirectory(document, get, isCurrent, directory, confirm) {
   }
   function controls() {
     const current = available();
-    strip.hidden = !current;
+    // A background tab suspends reads and clears the dialog. Keep the
+    // last button layout until the visible page checks its scope again.
+    if (!document.hidden || retired) strip.hidden = !current;
     // A hidden tab or another seat suspends this view. The policy callback
     // includes that scope check, so only call it for the current view.
     const readField = current && fieldAllowed();

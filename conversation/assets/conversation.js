@@ -10,13 +10,13 @@ export {createDeliveryRetryScheduler} from "./delivery_retry.js?v=1";
 import {createDeliveryRetryScheduler} from "./delivery_retry.js?v=1";
 import {createDeliverySender, mountDeliveryStatuses, deliveryStatusPresentation, validateDeliveryCollection, validateDeliveryStatusV2, validateDeliveryCollectionV2} from "./deliveries.js?v=6";
 export {mountDeliveryStatuses, validateDeliveryStatus, validateDeliveryCollection, deliveryStatusPresentation} from "./deliveries.js?v=6";
-export {mountGoalView, validGoalSnapshot, sameGoalIntent} from "./goal-ui.js?v=15";
+export {mountGoalView, validGoalSnapshot, sameGoalIntent} from "./goal-ui.js?v=16";
 export {mountRetryControls, retryStatusText} from "./retry.js?v=1";
 export {mountRetryActivity, retryActivityPresentation} from "./retry_activity.js?v=2";
 import {createAsyncQuestions, bindQuestionAnswerKeyboard} from "./questions.js?v=4";
 export {createAsyncQuestions, asyncQuestionReply, bindQuestionAnswerKeyboard} from "./questions.js?v=4";
 export {refreshPolicy, createRefreshNotice} from "./refresh.js?v=1";
-import {automaticGoalSelection, blockedGoalPair, markAdvancingGoalReadFailure, newGoalDirectoryReadDeadline, newGoalObjectiveReadInterruption} from "./goal-ui.js?v=15";
+import {automaticGoalSelection, blockedGoalPair, markAdvancingGoalReadFailure, newGoalDirectoryReadDeadline, newGoalObjectiveReadInterruption} from "./goal-ui.js?v=16";
 
 const defaultLabels = {
   send: "Send",
